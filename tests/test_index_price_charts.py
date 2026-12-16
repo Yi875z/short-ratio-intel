@@ -128,6 +128,14 @@ def test_ohlc_history_excludes_the_unfinished_bar(monkeypatch):
     assert list(out["date"]) == [pd.Timestamp("2026-08-20")]
 
 
+def test_ohlc_history_excludes_a_bar_newer_than_the_last_trade(monkeypatch):
+    _stub_yahoo(monkeypatch, _OHLC_BARS, market="2026-08-20 15:45")
+
+    out = mq.fetch_nikkei_ohlc_history("2026-08-20", "2026-08-21")
+
+    assert out is None or pd.Timestamp("2026-08-21") not in set(out["date"])
+
+
 def test_ohlc_history_drops_incomplete_bars(monkeypatch):
     """休場・未確定の足は四本値が None で来る。欠けた足でロウソクを描かせない。"""
     _stub_yahoo(monkeypatch, [_OHLC_BARS[0], ("2026-08-21", None, None, None, None)])

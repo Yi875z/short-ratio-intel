@@ -49,8 +49,10 @@ def test_in_session_detection(market, now, live):
 
 def test_only_treasury_yields_may_stop_before_the_end():
     """米金利は終了1分前の時刻で配信が終わる。同じ時刻でも他の銘柄は終値と言わない。"""
-    payload = _payload(_BARS, "2026-12-16 15:29", 58100.0)
     now = _ts("2026-12-16 17:00")
+    early = _payload(_BARS, "2026-12-16 15:26", 58100.0)  # 通常より早く止まった日は終値と言わない
+    assert mq._parse_yahoo_series(early, "^TNX", now=now).in_session is True
+    payload = _payload(_BARS, "2026-12-16 15:29", 58100.0)
     assert mq._parse_yahoo_series(payload, "^TNX", now=now).in_session is False
     assert mq._parse_yahoo_series(payload, "^GSPC", now=now).in_session is True
 
@@ -81,10 +83,50 @@ def test_short_next_session_does_not_settle_a_stalled_value():
     assert mq._parse_yahoo_series(payload, "^GSPC", now=now).in_session is False
 
 
-def test_daily_bar_that_disagrees_with_the_last_price_is_not_a_close():
-    payload = _payload(_BARS, "2026-12-16 15:45", 58500.0)  # 日足は 58,100 のまま
+@pytest.mark.parametrize("price, live", [
+    (58500.0, True), (58099.98, True),  # 日足は 58,100 のまま。差が小さくても終値と言わない
+    (58100.001, False),                 # 丸めの差だけなら終値
+])
+def test_daily_bar_that_disagrees_with_the_last_price_is_not_a_close(price, live):
+    payload = _payload(_BARS, "2026-12-16 15:45", price)
     series = mq._parse_yahoo_series(payload, "^N225", now=_ts("2026-12-16 16:00"))
-    assert series.in_session is True and series.bars[-1] == ("2026-12-16", 58500.0)
+    assert series.in_session is live and series.bars[-1][1] == (price if live else 58100.0)
+
+
+def test_small_yield_gap_is_not_rounding():
+    """米金利は 0.001 単位で動く。日経平均と同じ幅を許すと上げ下げが逆になる。"""
+    bars = [("2026-12-15 09:00", 5.242), ("2026-12-16 09:00", 5.243)]
+    payload = _payload(bars, "2026-12-16 15:29", 5.241)
+    quote = mq._quote_from_series(_ITEM, mq._parse_yahoo_series(payload, "^TYX", now=_ts("2026-12-16 17:00")))
+    assert quote.value == 5.241 and quote.change < 0 and quote.as_of == "12-16 15:29"
+
+
+@pytest.mark.parametrize("bars, change", [
+    ([("2026-12-14 09:00", 58000.0), ("2026-12-15 09:00", 58100.0)], -600.0),
+    ([("2026-12-11 09:00", 58000.0), ("2026-12-14 09:00", 58100.0)], None),  # 12/15 も無い
+])
+@pytest.mark.parametrize("market, now", [
+    ("2026-12-16 13:39", "2026-12-16 13:54"), ("2026-12-16 15:45", "2026-12-16 16:00")])
+def test_last_price_is_used_when_todays_row_is_missing(bars, change, market, now):
+    """当日の日足が行ごと無いとき、前日の終値（+100）を最新の値として出さない。"""
+    series = mq._parse_yahoo_series(_payload(bars, market, 57500.0), "^N225", now=_ts(now))
+    quote = mq._quote_from_series(_ITEM, series)
+    assert (quote.value, quote.change, quote.as_of) == (57500.0, change, market[5:])
+
+
+def test_bar_newer_than_the_last_trade_is_not_paired_with_its_time():
+    bars = [("2026-12-14 09:00", 58000.0), ("2026-12-15 09:00", 58100.0), ("2026-12-16 09:00", 58300.0)]
+    payload = _payload(bars, "2026-12-15 15:45", 58100.0)
+    series = mq._parse_yahoo_series(payload, "^N225", now=_ts("2026-12-16 09:10"))
+    assert series.bars[-1] == ("2026-12-15", 58100.0) and not series.in_session
+
+
+def test_weekend_fx_quote_compares_with_friday():
+    """月曜の早朝（ロンドンはまだ日曜）は、金曜の終値と比べた取引値を出す。"""
+    bars = [("2026-12-10 09:00", 161.0), ("2026-12-11 09:00", 162.0)]
+    payload = _payload(bars, "2026-12-14 07:30", 161.5, zone="Europe/London")
+    quote = mq._quote_from_series(_ITEM, mq._parse_yahoo_series(payload, "JPY=X", now=_ts("2026-12-14 07:31")))
+    assert quote.change == -0.5 and quote.as_of == "12-14 07:30"
 
 
 def test_stalled_yahoo_day_is_filled_with_the_settled_close(monkeypatch):

@@ -18,6 +18,7 @@ AIレポートには `build_market_quotes_prompt_block()` 経由で「実測ブ�
 from __future__ import annotations
 
 import datetime as _dt
+import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -56,7 +57,7 @@ _QUOTE_LOOKBACK_DAYS = 20
 
 # 終了時刻より前で配信が終わる銘柄だけ、何秒前までを「確定した終値」とみなすか。
 # 米金利は毎日 13:59（終了は 14:00）で止まる。他の銘柄は終了時刻以降の更新を必ず待つ。
-_CLOSE_TOLERANCE_SECONDS = {"^TNX": 5 * 60, "^TYX": 5 * 60}
+_CLOSE_TOLERANCE_SECONDS = {"^TNX": 2 * 60, "^TYX": 2 * 60}
 
 # 通常日の取引時間の長さ（秒。2026-12-16 の Yahoo の実測）。過ぎた日の終了時刻を求めるのに使う。
 # 応答にある取引時間は次の取引日のもので、その日が短縮取引だと前の日の終了を早く見誤る。
@@ -73,7 +74,8 @@ _NORMAL_SESSION_SECONDS = {
     "^TYX": 6 * 3600 + 40 * 60,
 }
 # 日足の終値と最終取引値（meta）の差がこれを超えたら、日足がまだ更新されていないとみなす。
-_BAR_PRICE_MAX_GAP_RATIO = 0.0005
+# 丸めの差だけを許す（日経平均で約0.01円、米金利で約0.000001。2026-12-16 の実測はすべてこの範囲内）。
+_BAR_PRICE_MAX_GAP_RATIO = 2e-7
 
 # Yahoo の先物は限月の切り替え時期に、出来高1・四本値が同値の不完全な日足を返す
 # （2026-12-11〜15 の NIY=F。前日比が +1,695 と出たが、実際は約 +700）。これ未満は値なしとみなす。
@@ -165,8 +167,9 @@ def _parse_yahoo_series(payload: dict, symbol: str, now: float | None = None) ->
         return _futures_series(records, opened, market_local, price)
 
     bars = [(t.date().isoformat(), r["Close"]) for t, r in zip(opened, records)]
-    # 休場日や寄り付き前には、値の無い足だけが末尾に付くことがある
-    while bars and bars[-1][1] is None and bars[-1][0] > market_date:
+    # 最終取引より新しい日の足は使わない。休場日や寄り付き前には値の無い足が付き、
+    # 値があっても、その値に対応する時刻が分からない
+    while bars and bars[-1][0] > market_date:
         bars.pop()
     if not bars:
         return None
@@ -187,7 +190,11 @@ def _parse_yahoo_series(payload: dict, symbol: str, now: float | None = None) ->
             end = last_ts + _NORMAL_SESSION_SECONDS.get(symbol, 24 * 3600)
         # 配信が遅れるため、終了時刻を過ぎただけでは確定とみなさない
         in_session = now < end or market_time < end - _CLOSE_TOLERANCE_SECONDS.get(symbol, 0)
-    if bars[-1][0] == market_date and price is not None:
+    if bars[-1][0] < market_date and price is not None:
+        # 当日の日足が行ごと無くても、最終取引値は届いている。前日の終値を最新として出さない
+        bars.append((market_date, float(price)))
+        in_session = True
+    elif bars[-1][0] == market_date and price is not None:
         # 時刻と値は必ず同じ組で使う。日足が最終取引値に追いついていなければ終値ではない
         if abs(bars[-1][1] - price) > price * _BAR_PRICE_MAX_GAP_RATIO:
             in_session = True
@@ -261,7 +268,7 @@ def _parse_smd_nikkei(html: str) -> dict[str, float]:
     """日次テーブルから {日付: 日経平均の終値} を取り出す。"""
     rows = _parse_smd_table(html, ["日付", "日経平均株価"])
     closes = {day: _parse_smd_number(cells[1]) for day, cells in rows.items()}
-    return {day: close for day, close in closes.items() if close}
+    return {day: close for day, close in closes.items() if close and close > 0}
 
 
 def _drop_unsettled(closes: dict[str, float | None], now: _dt.datetime) -> dict[str, float | None]:
@@ -399,9 +406,10 @@ def _parse_smd_number(text) -> float | None:
         return None
     cleaned = text.replace(",", "").replace("%", "").strip()
     try:
-        return float(cleaned)
+        value = float(cleaned)
     except ValueError:
         return None
+    return value if math.isfinite(value) else None  # float("NaN") は例外にならない
 
 
 def _fetch_nikkei_vi_quote() -> Quote:
@@ -564,10 +572,11 @@ def fetch_nikkei_ohlc_history(from_date, to_date):
         series = _parse_yahoo_series(payload, _NIKKEI_YAHOO_SYMBOL) if payload else None
         if series is None:
             return None
-        live_day = series.bars[-1][0] if series.in_session else None
+        last = series.bars[-1][0]
         records = [
             r for r in parse_chart_payload(payload, _NIKKEI_YAHOO_SYMBOL)
-            if str(from_date)[:10] <= r["Date"] <= str(to_date)[:10] and r["Date"] != live_day
+            if str(from_date)[:10] <= r["Date"] <= str(to_date)[:10]
+            and (r["Date"] < last or (r["Date"] == last and not series.in_session))
         ]
         if not records:
             return None

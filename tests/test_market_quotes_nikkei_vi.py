@@ -19,6 +19,8 @@ def test_parse_smd_number_handles_comma_percent_and_blank():
     assert _parse_smd_number("") is None
     assert _parse_smd_number(None) is None
     assert _parse_smd_number("—") is None
+    assert _parse_smd_number("NaN") is None
+    assert _parse_smd_number("inf") is None
 
 
 def _q(label, ticker, category="金利・リスク"):
@@ -59,3 +61,13 @@ def test_nikkei_vi_uses_only_settled_sessions(monkeypatch, rows, value, change_t
     monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: io.BytesIO(html.encode("utf-8")))
     quote = _fetch_nikkei_vi_quote()
     assert quote.value == value and quote.change_text == change_text and quote.as_of == "2026-12-15"
+
+
+def test_nikkei_vi_that_is_not_a_number_is_reported_as_missing(monkeypatch):
+    head = "".join(f"<th>{h}</th>" for h in ("日付", "日経VI", "前日比", "前日比％"))
+    body = "".join(f"<tr><td>{d}</td><td>{v}</td><td></td><td></td></tr>"
+                   for d, v in (("2026年12月15日", "NaN"), ("2026年12月14日", "32.25")))
+    html = f"<table><tr>{head}</tr>{body}</table>"
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: io.BytesIO(html.encode("utf-8")))
+    quote = _fetch_nikkei_vi_quote()
+    assert not quote.ok and quote.value is None and "2026-12-15" in quote.error

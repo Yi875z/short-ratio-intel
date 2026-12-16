@@ -427,6 +427,8 @@ def _fetch_nikkei_vi_quote() -> Quote:
         if not rows:
             return Quote(label, "NKVI", category, unit, error="表を読み取れません")
         closes = {day: _parse_smd_number(cells[1]) for day, cells in rows.items()}
+        # 0以下はありえない値。行は残し、その日を未取得として見せる
+        closes = {day: v if v is not None and v > 0 else None for day, v in closes.items()}
         bars = sorted(_drop_unsettled(closes, _dt.datetime.now(_JST)).items())
         series = _YahooSeries(with_expected_sessions(bars, "tokyo"), 0, False)
         return _quote_from_series((label, "NKVI", category, unit), series)

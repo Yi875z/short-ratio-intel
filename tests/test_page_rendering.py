@@ -123,12 +123,17 @@ def test_drafts_survive_switching_pages(calls, monkeypatch):
     assert app.checkbox(key=f"market_auto_news_{_DAY}").value is True
 
 
-def test_house_view_editor_follows_a_newly_saved_value(calls, monkeypatch):
+def test_house_view_update_elsewhere_never_rewrites_a_visible_editor(calls, monkeypatch):
+    """入力途中の文字はサーバーから見えないため、書きかけが無いように見えても書き換えない。"""
     view = _stub_theme_and_report(monkeypatch)
     app = _run("AIレポート")
     assert _house_editor(app).value == "保存済みの相場観"
     view.content = "別の端末で更新した相場観"
-    assert _house_editor(_ok(app.run())).value == "別の端末で更新した相場観"
+    _ok(app.run())
+    assert _house_editor(app).value == "保存済みの相場観" and not _house_editor(app).proto.set_value
+    assert any("別の端末" in w.value for w in app.warning) and app.code[0].value == view.content
+    _go(_go(app, "📅 カレンダー"), "AIレポート")  # 開き直せば、書きかけが無いので新しい内容になる
+    assert _house_editor(app).value == view.content and not app.warning
 
 
 def _stub_house_db(monkeypatch, content):
@@ -522,3 +527,32 @@ def test_report_stops_when_the_long_history_cannot_be_read(monkeypatch):
     monkeypatch.setattr(app_module, "_cached_sector_history", fail)
     with pytest.raises(RuntimeError):
         app_module._load_report_inputs(_DAY, fresh=True)
+
+
+def test_quality_history_is_not_kept_when_a_theme_changes_during_scoring(calls, monkeypatch):
+    """テーマや空売りデータの更新では、レポートの生成日時は変わらない。"""
+    def build(dates):
+        if update:
+            with app_module._exclusive_job():  # 別の端末でのテーマ判定
+                pass
+        return [{"date": d, "status": "良好", "score_pct": 90.0} for d in dates]
+
+    update = [True]
+    _stub_history(monkeypatch, build)
+    app = _run("履歴")
+    _ok(app.button(key="load_quality_history").click().run())
+    assert any("もう一度" in w.value for w in app.warning) and not _ok(app.run()).metric
+    update.clear()
+    _ok(app.button(key="load_quality_history").click().run())
+    assert app.metric and not app.warning
+    app_module.quality_input_changes["count"] += 2  # 計算した後に別の端末が更新した
+    assert any("計算時点" in w.value for w in _ok(app.run()).warning)
+
+
+def test_quality_history_does_not_start_during_a_job(calls, monkeypatch):
+    built = []
+    _stub_history(monkeypatch, lambda dates: built.append(1) or [])
+    app = _run("履歴")
+    with app_module.save_job_lock:
+        _ok(app.button(key="load_quality_history").click().run())
+    assert not built and any("実行中" in w.value for w in app.warning)

@@ -99,6 +99,7 @@ from src.storage.db import (
     save_ai_report_quality_comparison,
     save_market_news_snapshots,
     save_market_theme_snapshots,
+    quality_input_changes,
     save_job_lock,
     upsert_market_short_ratio_records,
     upsert_short_ratio_records,
@@ -213,8 +214,11 @@ def _exclusive_job(changes_quality: bool = True):
         # 保存後だと、切り替えで止まったときに古い採点結果が残るため、始める前に捨てる
         if changes_quality:
             st.session_state.pop(_QUALITY_HISTORY_KEY, None)
+            quality_input_changes["count"] += 1
         yield
     finally:
+        if changes_quality:
+            quality_input_changes["count"] += 1
         save_job_lock.release()
 
 
@@ -2066,8 +2070,9 @@ def _render_house_view_editor() -> None:
         logger.warning(f"ハウスビューの読み込みに失敗: {type(error).__name__}")
         st.error(
             "ハウスビューを読み込めませんでした。保存済みの内容を消さないよう、編集と保存を止めています。"
-            "書きかけの内容は残っています。少し待ってから画面を更新してください。"
+            "書きかけの内容は残っています。ブラウザの再読み込みをすると消えるので、下のボタンを押してください。"
         )
+        st.button("ハウスビューをもう一度読み込む", key="reload_house_view")
         return
     has_view = bool(hv and hv.content.strip())
     with st.expander("🧭 運用者ハウスビュー（相場観アンカー｜全レポート共通）", expanded=not has_view):
@@ -2089,12 +2094,12 @@ def _render_house_view_editor() -> None:
         conflict = st.session_state["house_view_seen"] != saved_text
         if conflict:
             st.warning(
-                "書きかけの間に、保存済みのハウスビューが別の端末などで更新されました。下が今の保存内容です。"
-                "編集欄の書きかけはまだ保存していません。"
+                "この画面を開いた後に、保存済みのハウスビューが別の端末などで更新されました。"
+                "下が今の保存内容です。編集欄の内容はまだ保存していません。"
             )
             st.code(saved_text or "（未設定）", language=None)
             st.button(
-                "書きかけを捨てて、今の保存内容にする",
+                "編集欄を、今の保存内容に入れ替える",
                 key="discard_house_view_draft",
                 on_click=_adopt_house_view,
                 args=(saved_text,),
@@ -2109,7 +2114,7 @@ def _render_house_view_editor() -> None:
         # 見ていない更新を前のクリックで上書きすることがない
         if conflict:
             clicked = st.button(
-                "上の保存内容を、書きかけで上書きする",
+                "上の保存内容を、編集欄の内容で上書きする",
                 key=f"overwrite_house_view_{zlib.crc32(saved_text.encode('utf-8'))}",
             )
         else:
@@ -2128,7 +2133,7 @@ def _save_house_view(text: str, shown_text: str) -> None:
                 store_house_view(text)
         except Exception as error:  # noqa: BLE001 原因を問わず、書きかけを残して知らせる
             logger.warning(f"ハウスビューの保存に失敗: {type(error).__name__}")
-            st.error("ハウスビューを保存できたか確認できませんでした。書きかけは残っています。画面を更新して確かめてください。")
+            st.error("ハウスビューを保存できたか確認できませんでした。書きかけは残っています。少し待ってから、もう一度保存を押してください。")
             return
     if unchanged:
         st.session_state["house_view_seen"] = text.strip()
@@ -2143,13 +2148,20 @@ def _adopt_house_view(saved_text: str) -> None:
 
 
 def _sync_house_view_editor(saved_text: str) -> None:
-    """保存内容が変わったとき、書きかけが無ければ編集欄へ反映する。書きかけがあれば残す（競合）。"""
+    """編集欄を用意する。保存内容が変わっていても、表示中の編集欄は書き換えない。
+
+    入力途中の文字は、欄を離れるまでブラウザの中にしかなく、ここからは見えない。
+    書き換えると黙って消えるため、別の端末の更新は競合として見せ、利用者に選んでもらう。
+    """
+    on_screen = "house_view_editor" in st.session_state
     _restore_input("house_view_editor")
     seen = st.session_state.get("house_view_seen")
     draft = st.session_state.get("house_view_editor")
     if draft is None or seen is None:
         _adopt_house_view(saved_text)
-    elif seen != saved_text and draft.strip() in (seen.strip(), saved_text.strip()):
+    elif draft.strip() == saved_text.strip():
+        st.session_state["house_view_seen"] = saved_text
+    elif draft.strip() == seen.strip() and not on_screen:
         _adopt_house_view(saved_text)
 
 
@@ -2518,16 +2530,24 @@ def _render_report_quality_history(report_versions: list[tuple]) -> None:
         key="load_quality_history",
         on_click=lambda: st.session_state.pop(_QUALITY_HISTORY_KEY, None),
     ):
+        if save_job_lock.locked():
+            st.warning("データの取得・判定・生成が実行中です。終わってから、もう一度押してください。")
+            return
+        changes = quality_input_changes["count"]
         with st.spinner(f"過去のレポートを採点中...数分かかることがあります{_DO_NOT_SWITCH}"):
             rows = _build_report_quality_history_rows(report_dates)
             # 採点中に変わると、古い版と新しい版の採点が混ざる。変わっていないと確かめてから残す
-            unchanged = get_ai_report_versions() == list(report_versions)
+            unchanged = (
+                get_ai_report_versions() == list(report_versions)
+                and quality_input_changes["count"] == changes
+            )
         if not unchanged:
-            st.warning("採点中にレポートが追加または再生成されました。もう一度「品質履歴を読み込む」を押してください。")
+            st.warning("採点中にレポート・テーマ・空売りデータのどれかが更新されました。もう一度「品質履歴を読み込む」を押してください。")
             return
         st.session_state[_QUALITY_HISTORY_KEY] = {
             "rows": rows,
             "versions": list(report_versions),
+            "changes": changes,
             "calculated_at": pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M"),
         }
     stored = st.session_state.get(_QUALITY_HISTORY_KEY)
@@ -2536,8 +2556,8 @@ def _render_report_quality_history(report_versions: list[tuple]) -> None:
         return
 
     st.caption(f"🕒 計算時点: {stored['calculated_at']}（JST）。その後のテーマや空売りデータの変更は、もう一度読み込むと反映します。")
-    if stored["versions"] != list(report_versions):
-        st.warning("計算後にレポートが追加または再生成されています。下の採点は計算時点のものです。")
+    if stored["versions"] != list(report_versions) or stored["changes"] != quality_input_changes["count"]:
+        st.warning("計算後に、レポートの追加・再生成か、テーマ・空売りデータの更新がありました。下の採点は計算時点のものです。")
     quality_rows = stored["rows"]
     scored = {row["date"] for row in quality_rows}
     unscored = [report_date for report_date, _ in stored["versions"] if report_date not in scored]

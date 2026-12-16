@@ -7,6 +7,7 @@ app/__pycache__/streamlit_app_original.cpython-311.pyc は削除せず残す。
 from __future__ import annotations
 
 import sys
+import zlib
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -173,7 +174,7 @@ def main() -> None:
 
     # st.tabs は開いていないタブも毎回すべて実行する（実測で1操作163秒・SQL 1419回）。
     # 選んだ画面だけを実行し、共通の集計もその画面が使うものだけにする。
-    page = st.radio("画面", _PAGES, horizontal=True, key="page", label_visibility="collapsed")
+    page = st.radio("画面", _PAGES, horizontal=True, key=_restore_input("page"), label_visibility="collapsed")
     _render_page(page, selected_date)
 
 
@@ -185,7 +186,7 @@ _PAGES = [
 # 画面を切り替えても残す入力欄（キーの先頭一致）。日付や銘柄の選択は、戻ったときに
 # 古い日付を最新と誤解しないよう、ここに入れず既定値へ戻す。
 _KEPT_INPUT_PREFIXES = (
-    "market_memo_", "ai_memo_", "house_view_",
+    "market_memo_", "ai_memo_", "house_view_editor",
     "market_auto_news_", "ai_auto_news_", "use_quality_feedback_",
     "index_style_", "index_ema_",
     "pressure_breadth_scope",  # 戻ると需給の判定に使う市場が変わってしまう
@@ -218,14 +219,27 @@ def _exclusive_job(changes_quality: bool = True):
 
 
 def _keep_inputs() -> None:
-    """表示していない入力欄の値を残す（Streamlit は描画しなかった入力欄の値を捨てる）。
+    """入力欄の今の値を控える（Streamlit は描画しなかった入力欄の値を捨てる）。
 
-    対象の入力欄の既定値は、引数ではなく session_state に入れる。引数でも渡すと
-    「既定値と Session State の両方で値が設定された」という警告が画面に出る。
+    表示中の入力欄へ毎回入れ直すと、入力途中でまだ送られていない文字が古い値に巻き戻る。
+    そのため控えるだけにし、戻すのは入力欄が再び現れるとき（_restore_input）に限る。
     """
+    kept = st.session_state.setdefault("kept_inputs", {})
     for key in list(st.session_state):
-        if str(key).startswith(_KEPT_INPUT_PREFIXES):
-            st.session_state[key] = st.session_state[key]
+        if str(key).startswith(_KEPT_INPUT_PREFIXES) or key == "page":
+            kept[key] = st.session_state[key]
+
+
+def _restore_input(key: str, default=None) -> str:
+    """入力欄の直前に呼び、値が捨てられていれば控えか既定値を入れて、キーを返す。
+
+    既定値を入力欄の引数でも渡すと「既定値と Session State の両方で値が設定された」と警告が出る。
+    """
+    if key not in st.session_state:
+        value = st.session_state.get("kept_inputs", {}).get(key, default)
+        if value is not None:
+            st.session_state[key] = value
+    return key
 
 
 def _render_page(page: str, selected_date: str) -> None:
@@ -289,8 +303,17 @@ def _load_judgement_summary(selected_date: str) -> dict | None:
     return today_summary
 
 
-def _load_report_inputs(selected_date: str) -> tuple[dict, pd.DataFrame, list] | None:
-    """AIレポートに渡す集計一式を読む。"""
+def _load_report_inputs(
+    selected_date: str, fresh: bool = False
+) -> tuple[dict, pd.DataFrame, list] | None:
+    """AIレポートに渡す集計一式を読む。
+
+    fresh=True は保存する直前用。長期履歴も読み直し、失敗したら例外にする
+    （短い履歴で代用すると、判定できない異常値が黙って抜けたレポートを保存してしまう）。
+    """
+    if fresh:
+        _cached_sector_history.clear()
+        _cached_sector_history(selected_date)
     today_summary = _load_judgement_summary(selected_date)
     if today_summary is None:
         return None
@@ -621,15 +644,14 @@ def _render_index_charts(date_min, date_max, key_prefix: str) -> None:
             "表示形式",
             [_LINE_STYLE, _CANDLE_STYLE],
             horizontal=True,
-            key=f"index_style_{key_prefix}",
+            key=_restore_input(f"index_style_{key_prefix}"),
         )
     with ema_col:
-        st.session_state.setdefault(f"index_ema_{key_prefix}", list(_EMA_PERIODS))
         ema_periods = st.multiselect(
             "日経平均に重ねるEMA",
             list(_EMA_PERIODS),
             format_func=lambda period: f"EMA{period}",
-            key=f"index_ema_{key_prefix}",
+            key=_restore_input(f"index_ema_{key_prefix}", list(_EMA_PERIODS)),
         )
 
     ohlc_full = _cached_nikkei_ohlc(warmup_iso, to_iso) if style == _CANDLE_STYLE else None
@@ -1257,6 +1279,7 @@ def _select_breadth_scope(breadth_frame: pd.DataFrame):
         return None, None
 
     scopes = list(breadth_frame["market_scope"])
+    _restore_input("pressure_breadth_scope")
     if st.session_state.get("pressure_breadth_scope") not in scopes:
         st.session_state["pressure_breadth_scope"] = (
             DEFAULT_BREADTH_SCOPE if DEFAULT_BREADTH_SCOPE in scopes else scopes[0]
@@ -1905,21 +1928,23 @@ def _render_market_theme_tab(selected_date: str) -> None:
     st.subheader("市場テーマ調査")
     manual_news = st.text_area(
         "今日の市場メモ / 追加ニュース",
-        key=f"market_memo_{selected_date}",
+        key=_restore_input(f"market_memo_{selected_date}"),
         height=150,
         placeholder="例: 米10年金利上昇、ドル円変動、SOX下落、ホルムズ海峡リスク後退など",
     )
     auto_fetch_news = st.checkbox(
         "Tavilyでニュース取得を試す",
         value=False,
-        key=f"market_auto_news_{selected_date}",
+        key=_restore_input(f"market_auto_news_{selected_date}"),
         help="TAVILY_API_KEYが設定されている場合だけ外部APIを呼びます。",
     )
 
     if auto_fetch_news and not TAVILY_API_KEY:
         st.warning("TAVILY_API_KEY が未設定です。チェックしてもニュース取得はスキップされます。")
 
-    if st.button("市場テーマを判定", use_container_width=True):
+    # キーに日付を入れる。別の端末の取得で日付一覧が変わると分析日が最新へ戻るため、
+    # 押した時に見ていた日と違う日のデータを保存しないよう、そのクリックを無効にする
+    if st.button("市場テーマを判定", use_container_width=True, key=f"judge_theme_{selected_date}"):
         with _exclusive_job(), st.spinner(f"市場テーマを組み立て中...{_DO_NOT_SWITCH}"):
             # 画面を開いた後に別の端末が取得していると古い集計のまま保存するため、ここで読む
             today_summary = _require_inputs(_load_judgement_summary(selected_date))
@@ -2060,12 +2085,12 @@ def _render_house_view_editor() -> None:
                 "起点になり、当日ニュースと突合されます（古い固定文より優先）。"
             )
         saved_text = hv.content if has_view else ""
-        warned = _sync_house_view_editor(saved_text)
+        _sync_house_view_editor(saved_text)
         conflict = st.session_state["house_view_seen"] != saved_text
         if conflict:
             st.warning(
                 "書きかけの間に、保存済みのハウスビューが別の端末などで更新されました。下が今の保存内容です。"
-                "編集欄の書きかけはまだ保存していません。「ハウスビューを保存」を押すと、書きかけで上書きします。"
+                "編集欄の書きかけはまだ保存していません。"
             )
             st.code(saved_text or "（未設定）", language=None)
             st.button(
@@ -2080,44 +2105,52 @@ def _render_house_view_editor() -> None:
             key="house_view_editor",
             help="平日19時の自動レポートもこの内容を使います。相場観が変わったら更新してください。",
         )
-        if st.button("ハウスビューを保存", key="save_house_view"):
-            # 上書きしてよいのは、利用者が画面で見た保存内容だけ。見ていない更新があれば先に見せる
-            if conflict and not warned:
-                return
-            with _exclusive_job(changes_quality=False):
-                latest = load_house_view_for_edit()
-                unchanged = (latest.content if latest else "") == saved_text
-                if unchanged:
-                    store_house_view(text)
-                    _adopt_house_view(text.strip(), editor=False)
+        # 上書きのボタンは、上に表示した保存内容と結び付ける。内容が変われば別のボタンになり、
+        # 見ていない更新を前のクリックで上書きすることがない
+        if conflict:
+            clicked = st.button(
+                "上の保存内容を、書きかけで上書きする",
+                key=f"overwrite_house_view_{zlib.crc32(saved_text.encode('utf-8'))}",
+            )
+        else:
+            clicked = st.button("ハウスビューを保存", key="save_house_view")
+        if clicked:
+            _save_house_view(text, saved_text)
+
+
+def _save_house_view(text: str, shown_text: str) -> None:
+    """画面に出ていた保存内容から変わっていないときだけ保存する。"""
+    with _exclusive_job(changes_quality=False):
+        try:
+            latest = load_house_view_for_edit()
+            unchanged = (latest.content if latest else "") == shown_text
             if unchanged:
-                st.success("ハウスビューを保存しました。次回レポートから反映されます。")
-            st.rerun()
+                store_house_view(text)
+        except Exception as error:  # noqa: BLE001 原因を問わず、書きかけを残して知らせる
+            logger.warning(f"ハウスビューの保存に失敗: {type(error).__name__}")
+            st.error("ハウスビューを保存できたか確認できませんでした。書きかけは残っています。画面を更新して確かめてください。")
+            return
+    if unchanged:
+        st.session_state["house_view_seen"] = text.strip()
+        st.success("ハウスビューを保存しました。次回レポートから反映されます。")
+    st.rerun()
 
 
-def _adopt_house_view(saved_text: str, editor: bool = True) -> None:
-    """編集の起点を、今の保存内容に合わせる。"""
+def _adopt_house_view(saved_text: str) -> None:
+    """編集欄と編集の起点を、今の保存内容に合わせる。"""
     st.session_state["house_view_seen"] = saved_text
-    st.session_state.pop("house_view_conflict", None)
-    if editor:
-        st.session_state["house_view_editor"] = saved_text
+    st.session_state["house_view_editor"] = saved_text
 
 
-def _sync_house_view_editor(saved_text: str) -> bool:
-    """保存内容が変わったとき、書きかけが無ければ編集欄へ反映し、あれば残して競合にする。
-
-    戻り値は、今の保存内容との競合を前の表示で知らせ済みか。
-    """
+def _sync_house_view_editor(saved_text: str) -> None:
+    """保存内容が変わったとき、書きかけが無ければ編集欄へ反映する。書きかけがあれば残す（競合）。"""
+    _restore_input("house_view_editor")
     seen = st.session_state.get("house_view_seen")
-    if seen == saved_text and "house_view_editor" in st.session_state:
-        return False
     draft = st.session_state.get("house_view_editor")
-    if draft is None or seen is None or draft.strip() in (seen.strip(), saved_text.strip()):
+    if draft is None or seen is None:
         _adopt_house_view(saved_text)
-        return False
-    warned = st.session_state.get("house_view_conflict") == saved_text
-    st.session_state["house_view_conflict"] = saved_text
-    return warned
+    elif seen != saved_text and draft.strip() in (seen.strip(), saved_text.strip()):
+        _adopt_house_view(saved_text)
 
 
 def _render_institutional_flow_section(selected_date: str) -> None:
@@ -2172,14 +2205,14 @@ def _render_ai_report_tab(
     _render_institutional_flow_section(selected_date)
     manual_news = st.text_area(
         "AIレポート用 追加ニュース/市場メモ",
-        key=f"ai_memo_{selected_date}",
+        key=_restore_input(f"ai_memo_{selected_date}"),
         height=120,
         placeholder="市場テーマタブと同じ材料を入れると、レポート冒頭のテーマ判定に反映されます。",
     )
     auto_fetch_news = st.checkbox(
         "AIレポート生成時にTavilyニュース取得を試す",
         value=False,
-        key=f"ai_auto_news_{selected_date}",
+        key=_restore_input(f"ai_auto_news_{selected_date}"),
     )
     stored_report = get_ai_report(selected_date)
     quality_feedback_preview = _build_quality_feedback_for_regeneration(
@@ -2194,11 +2227,18 @@ def _render_ai_report_tab(
 
     _render_effective_model_caption()
 
-    if st.button("Gemini AIレポートを生成", type="primary", use_container_width=True):
+    # キーに日付を入れる理由は「市場テーマを判定」と同じ
+    if st.button(
+        "Gemini AIレポートを生成",
+        type="primary",
+        use_container_width=True,
+        key=f"generate_report_{selected_date}",
+    ):
         with _exclusive_job(), st.spinner(f"Geminiでレポート生成中...{_DO_NOT_SWITCH}"):
             # 画面を開いた後に別の端末が取得・生成していると古い内容で保存するため、読み直す
-            _cached_sector_history.clear()
-            today_summary, weekly_df, anomalies = _require_inputs(_load_report_inputs(selected_date))
+            today_summary, weekly_df, anomalies = _require_inputs(
+                _load_report_inputs(selected_date, fresh=True)
+            )
             stored_report = get_ai_report(selected_date)
             quality_feedback = (
                 _build_quality_feedback_for_regeneration(stored_report, selected_date, today_summary)
@@ -2290,10 +2330,9 @@ def _render_quality_feedback_preview(selected_date: str, quality_feedback: str) 
     with st.expander("再生成時にGeminiへ渡す改善メモ", expanded=False):
         st.caption("前回保存レポートの品質チェック結果から自動生成した改善指示です。")
         st.code(quality_feedback, language="markdown")
-        st.session_state.setdefault(f"use_quality_feedback_{selected_date}", True)
         return st.checkbox(
             "この改善メモを再生成プロンプトに反映する",
-            key=f"use_quality_feedback_{selected_date}",
+            key=_restore_input(f"use_quality_feedback_{selected_date}", True),
         )
 
 
@@ -2480,18 +2519,23 @@ def _render_report_quality_history(report_versions: list[tuple]) -> None:
         on_click=lambda: st.session_state.pop(_QUALITY_HISTORY_KEY, None),
     ):
         with st.spinner(f"過去のレポートを採点中...数分かかることがあります{_DO_NOT_SWITCH}"):
-            st.session_state[_QUALITY_HISTORY_KEY] = {
-                "rows": _build_report_quality_history_rows(report_dates),
-                "versions": list(report_versions),
-                "calculated_at": pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M"),
-            }
-        report_versions = get_ai_report_versions()  # 採点中に再生成されていれば、下の警告に出す
+            rows = _build_report_quality_history_rows(report_dates)
+            # 採点中に変わると、古い版と新しい版の採点が混ざる。変わっていないと確かめてから残す
+            unchanged = get_ai_report_versions() == list(report_versions)
+        if not unchanged:
+            st.warning("採点中にレポートが追加または再生成されました。もう一度「品質履歴を読み込む」を押してください。")
+            return
+        st.session_state[_QUALITY_HISTORY_KEY] = {
+            "rows": rows,
+            "versions": list(report_versions),
+            "calculated_at": pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M"),
+        }
     stored = st.session_state.get(_QUALITY_HISTORY_KEY)
     if not stored:
         st.caption(f"保存済みレポート{len(report_dates)}本の採点結果と推移を表示します。")
         return
 
-    st.caption(f"🕒 計算時点: {stored['calculated_at']}（JST）。その後の変更は、もう一度読み込むと反映します。")
+    st.caption(f"🕒 計算時点: {stored['calculated_at']}（JST）。その後のテーマや空売りデータの変更は、もう一度読み込むと反映します。")
     if stored["versions"] != list(report_versions):
         st.warning("計算後にレポートが追加または再生成されています。下の採点は計算時点のものです。")
     quality_rows = stored["rows"]

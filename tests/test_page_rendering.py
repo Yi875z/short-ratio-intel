@@ -186,7 +186,11 @@ def test_house_view_survives_a_failed_read_while_saving(monkeypatch):
     assert db["saved"] == ["B"]
 
 
-def test_house_view_conflict_keeps_the_draft_and_is_shown_before_overwriting(monkeypatch):
+def _overwrite_button(app):
+    return next(b for b in app.button if (b.key or "").startswith("overwrite_house_view_"))
+
+
+def test_house_view_conflict_is_overwritten_only_after_showing_it(monkeypatch):
     db = _stub_house_db(monkeypatch, "A")
     app = _house_app()
     _house_editor(app).input("B")
@@ -194,12 +198,33 @@ def test_house_view_conflict_keeps_the_draft_and_is_shown_before_overwriting(mon
     _save_house(app)
     assert db["saved"] == [] and _house_editor(app).value == "B"
     assert any("別の端末" in w.value for w in app.warning) and app.code[0].value == "C"
-    db["content"] = "D"  # 見ていない内容にもう一度変わったら、上書きせずに見せ直す
-    _save_house(app)
-    assert db["saved"] == [] and app.code[0].value == "D"
-    _save_house(app)
+    assert not [b for b in app.button if b.key == "save_house_view"]  # ふつうの保存では上書きできない
+    for content in ("D", "A", "C"):  # 見た後にまた変わったら、その前の画面のボタンは効かない
+        stale = _overwrite_button(app) if content != "C" else None
+        db["content"] = content
+        _ok((stale.click() if stale else app).run())
+        assert db["saved"] == [] and _house_editor(app).value == "B"
+    assert app.code[0].value == "C"
+    _ok(_overwrite_button(app).click().run())
     assert db["saved"] == ["B"]
     assert not _ok(app.run()).warning
+
+
+def test_house_view_save_failure_keeps_the_draft(monkeypatch):
+    """1回目の読み込みは成功し、保存直前の読み込みだけ失敗する場合。"""
+    db = _stub_house_db(monkeypatch, "A")
+    app = _house_app()
+    _house_editor(app).input("B")
+    reads = []
+
+    def fail_on_second_read():
+        reads.append(1)
+        db["failures"] = int(len(reads) == 2)
+
+    db["before_read"] = fail_on_second_read
+    _save_house(app)
+    assert db["saved"] == [] and any("確認できませんでした" in x.value for x in app.error)
+    assert _house_editor(_ok(app.run())).value == "B" and not app_module.save_job_lock.locked()
 
 
 def test_house_view_conflict_can_drop_the_draft(monkeypatch):
@@ -328,6 +353,9 @@ def test_report_uses_data_read_after_taking_the_lock(calls, monkeypatch, latest)
         raise RuntimeError("ここで止める")
 
     monkeypatch.setattr(app_module, "GeminiReportGenerator", lambda: SimpleNamespace(generate_report=generate))
+    history = lambda _: pd.DataFrame()  # noqa: E731
+    history.clear = lambda: None
+    monkeypatch.setattr(app_module, "_cached_sector_history", history)
     _stub_changing_summary(monkeypatch, [{"v": "開いた時"}, {"v": "押した時"}, latest])
     app = _run("AIレポート")
     next(b for b in app.button if b.label == "Gemini AIレポートを生成").click().run()
@@ -421,4 +449,76 @@ def test_quality_history_tells_when_a_report_changes_during_scoring(calls, monke
     _stub_history(monkeypatch, build)
     app = _run("履歴")
     _ok(app.button(key="load_quality_history").click().run())
-    assert any("再生成" in w.value for w in app.warning)
+    assert any("もう一度" in w.value for w in app.warning) and not app.metric
+    assert not _ok(app.run()).metric  # 古い版と新しい版が混ざった採点は残さない
+
+
+def test_quality_history_is_not_kept_when_the_final_check_fails(calls, monkeypatch):
+    def build(dates):
+        def fail():
+            raise RuntimeError("DB down")
+
+        monkeypatch.setattr(app_module, "get_ai_report_versions", fail)
+        return [{"date": d, "status": "良好", "score_pct": 90.0} for d in dates]
+
+    _stub_history(monkeypatch, build)
+    app = _run("履歴")
+    app.button(key="load_quality_history").click().run()
+    assert app.exception
+    monkeypatch.setattr(app_module, "get_ai_report_versions", lambda: list(_VERSIONS))
+    assert not _ok(app.run()).metric
+
+
+@pytest.mark.parametrize("page, label", [
+    ("市場テーマ", "市場テーマを判定"), ("AIレポート", "Gemini AIレポートを生成"),
+])
+def test_click_is_ignored_when_the_analysis_date_changed(calls, monkeypatch, page, label):
+    """押した時に見ていた日と違う日のデータを、判定・生成・保存しない。"""
+    _stub_theme_and_report(monkeypatch)
+    started = []
+    monkeypatch.setattr(app_module, "build_market_context_bundle", lambda **_: started.append(1))
+    monkeypatch.setattr(app_module, "GeminiReportGenerator", lambda: started.append(1))
+    app = _run(page)
+    button = next(b for b in app.button if b.label == label).click()
+    monkeypatch.setattr(app_module, "_sidebar", lambda: "2026-12-16")
+    _ok(button.run())
+    assert not started
+
+
+def test_visible_inputs_are_not_sent_back_to_the_browser(calls, monkeypatch):
+    """表示中の入力欄へ値を入れ直すと、入力途中の文字が巻き戻る。入れるのは再び現れるときだけ。"""
+    _stub_theme_and_report(monkeypatch)
+    app = _run("AIレポート")
+    app.text_area(key=f"ai_memo_{_DAY}").input("メモ")
+    _ok(app.run())
+    keys = (f"ai_memo_{_DAY}", "house_view_editor")
+    assert [app.text_area(key=k).proto.set_value for k in keys] == [False, False]
+    _go(_go(app, "📅 カレンダー"), "AIレポート")
+    assert app.text_area(key=keys[0]).proto.set_value and app.text_area(key=keys[0]).value == "メモ"
+    _ok(app.run())
+    assert [app.text_area(key=k).proto.set_value for k in keys] == [False, False]
+
+
+def test_page_survives_a_rerun_before_the_page_is_drawn(calls, monkeypatch):
+    """サイドバーの取得ボタンは、画面を描く前に再実行する。"""
+    monkeypatch.setattr(app_module, "_render_calendar_tab", lambda *_: None)
+    app = _run("📅 カレンダー")
+    pending = [True]
+
+    def sidebar():
+        if pending.pop() if pending else False:
+            app_module.st.rerun()
+        return _DAY
+
+    monkeypatch.setattr(app_module, "_sidebar", sidebar)
+    assert _ok(app.run()).radio(key="page").value == "📅 カレンダー"
+
+
+def test_report_stops_when_the_long_history_cannot_be_read(monkeypatch):
+    def fail(_):
+        raise RuntimeError("DB down")
+
+    fail.clear = lambda: None
+    monkeypatch.setattr(app_module, "_cached_sector_history", fail)
+    with pytest.raises(RuntimeError):
+        app_module._load_report_inputs(_DAY, fresh=True)

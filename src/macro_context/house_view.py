@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from config.settings import CURRENT_MACRO_CONTEXT, HOUSE_VIEW_STALE_DAYS
-from src.storage.db import get_house_view, save_house_view
+from src.storage.db import get_house_view, read_house_view, save_house_view
 
 _JST = timezone(timedelta(hours=9))
 
@@ -45,6 +45,15 @@ def load_house_view() -> HouseView | None:
         return None
     content, updated_at = record
     return HouseView(content=content, updated_at=updated_at)
+
+
+def load_house_view_for_edit() -> HouseView | None:
+    """編集画面用。読み込めないときは None（未設定）とせず例外にする。
+
+    未設定と取り違えると、編集欄を空にしたまま保存して、保存済みの内容を消してしまう。
+    """
+    record = read_house_view()
+    return HouseView(content=record[0], updated_at=record[1]) if record else None
 
 
 def store_house_view(content: str) -> None:

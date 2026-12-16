@@ -7,6 +7,7 @@
 """
 import json
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -31,6 +32,14 @@ from src.storage.models import (
     UsShortInterest,
     UsShortVolumeDaily,
 )
+
+
+# 画面から始める保存処理を同時に1つだけにするロック。
+# app/streamlit_app.py は再実行のたびに作り直されるため、共有される側のここに置く。
+save_job_lock = threading.Lock()
+# 品質の採点に使うデータ（レポート・テーマ・空売り）を保存する処理の開始と終了で1ずつ増やす。
+# 採点の前後で同じなら、その間にこのアプリからの更新は無かったと分かる
+quality_input_changes = {"count": 0}
 
 
 # ------------------------------------------------------------------
@@ -888,6 +897,16 @@ def get_ai_report(date: str) -> Optional[AiReport]:
         ).scalar_one_or_none()
 
 
+def get_ai_report_versions() -> list[tuple[str, Optional[datetime]]]:
+    """保存済みAIレポートの（日付, 生成日時）を新しい順で返す。同じ日付の再生成も見分けられる。"""
+    engine = get_db_engine()
+    with Session(engine) as session:
+        rows = session.execute(
+            select(AiReport.date, AiReport.generated_at).order_by(desc(AiReport.date))
+        ).all()
+    return [(row.date, row.generated_at) for row in rows]
+
+
 def get_ai_report_dates() -> list[str]:
     """保存済みAIレポートの日付一覧を新しい順で返す"""
     engine = get_db_engine()
@@ -1135,18 +1154,23 @@ def save_house_view(content: str) -> None:
     upsert_knowledge_document(HOUSE_VIEW_KEY, content, filename="house_view")
 
 
+def read_house_view() -> Optional[tuple[str, datetime]]:
+    """保存済みハウスビューを (本文, 更新日時UTC) で返す。無ければ None。読み込めなければ例外。"""
+    engine = get_db_engine()
+    with Session(engine) as session:
+        row = session.execute(
+            select(KnowledgeDocument.content, KnowledgeDocument.updated_at)
+            .where(KnowledgeDocument.key == HOUSE_VIEW_KEY)
+        ).one_or_none()
+    if not row or not (row[0] or "").strip():
+        return None
+    return (row[0], row[1])
+
+
 def get_house_view() -> Optional[tuple[str, datetime]]:
-    """保存済みハウスビューを (本文, 更新日時UTC) で返す。無ければ None。DB未接続も None。"""
+    """read_house_view と同じ。ただしDB未接続・失敗も None（保存の判断には使わない）。"""
     try:
-        engine = get_db_engine()
-        with Session(engine) as session:
-            row = session.execute(
-                select(KnowledgeDocument.content, KnowledgeDocument.updated_at)
-                .where(KnowledgeDocument.key == HOUSE_VIEW_KEY)
-            ).one_or_none()
-        if not row or not (row[0] or "").strip():
-            return None
-        return (row[0], row[1])
+        return read_house_view()
     except Exception as e:  # noqa: BLE001 取得失敗で本処理を止めない
         logger.warning(f"ハウスビューDB取得に失敗: {e}")
         return None

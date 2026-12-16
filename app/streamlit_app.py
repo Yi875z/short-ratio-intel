@@ -374,8 +374,39 @@ def add_ema_columns(df, close_col: str = "close", periods=_EMA_PERIODS):
 
     out = df.copy()
     for period in periods:
-        out[f"ema{period}"] = out[close_col].ewm(span=period, adjust=False).mean()
+        ema = out[close_col].ewm(span=period, adjust=False).mean()
+        out[f"ema{period}"] = ema.where(out[close_col].notna())  # 終値が無い日に線を引かない
     return out
+
+
+def usable_ema_periods(close_df, from_iso: str, periods) -> list[int]:
+    """表示開始日より前に期間の3倍以上の終値があるEMAだけを返す。
+
+    補完元だけに落ちた日は約30営業日ぶんしか無く、そのまま計算すると別の線になる。
+    """
+    if close_df is None or len(close_df) == 0:
+        return []
+    before = close_df[close_df["date"] < pd.to_datetime(from_iso)]
+    warmup = int(before["nikkei"].notna().sum())
+    return [period for period in periods if warmup >= period * 3]
+
+
+def missing_index_note(close_df, ohlc_df=None) -> str:
+    """表示範囲で値が無い日を文章にする。欠損が無ければ空文字。"""
+    def days(dates) -> str:
+        listed = [f"{d.month}/{d.day}" for d in dates]
+        return "、".join(listed[:5]) + (f" ほか{len(listed) - 5}日" if len(listed) > 5 else "")
+
+    notes = []
+    for column, name in (("nikkei", "日経平均"), ("topix", "TOPIX")):
+        gaps = close_df.loc[close_df[column].isna(), "date"]
+        if len(gaps):
+            notes.append(f"{name}の終値が未取得: {days(gaps)}")
+    if ohlc_df is not None and not ohlc_df.empty:
+        gaps = close_df.loc[~close_df["date"].isin(ohlc_df["date"]), "date"]
+        if len(gaps):
+            notes.append(f"日経平均の四本値が未取得（足なし）: {days(gaps)}")
+    return "／".join(notes)
 
 
 def clip_to_window(df, from_iso: str, to_iso: str):
@@ -513,12 +544,21 @@ def _render_index_charts(date_min, date_max, key_prefix: str) -> None:
     if style == _CANDLE_STYLE and (ohlc_full is None or ohlc_full.empty):
         st.caption("日経平均の四本値を取得できなかったため、ラインで表示します。")
 
-    close_df = clip_to_window(
-        add_ema_columns(close_full, "nikkei", ema_periods), from_iso, to_iso
-    )
-    ohlc_df = clip_to_window(
-        add_ema_columns(ohlc_full, "close", ema_periods), from_iso, to_iso
-    ) if ohlc_full is not None else None
+    usable = usable_ema_periods(close_full, from_iso, ema_periods)
+    if len(usable) < len(ema_periods):
+        skipped = "・".join(f"EMA{p}" for p in ema_periods if p not in usable)
+        st.caption(f"{skipped} は計算に必要な過去の終値が足りないため表示していません。")
+    ema_periods = usable
+
+    # EMAは欠損を補完済みの終値から計算し、ロウソク足でも同じ線を重ねる
+    ema_full = add_ema_columns(close_full, "nikkei", ema_periods)
+    close_df = clip_to_window(ema_full, from_iso, to_iso)
+    ohlc_df = None
+    if ohlc_full is not None:
+        ema_columns = ["date", *(f"ema{p}" for p in ema_periods)]
+        ohlc_df = clip_to_window(
+            ohlc_full.merge(ema_full[ema_columns], on="date", how="left"), from_iso, to_iso
+        )
 
     date_range = (from_iso, to_iso)
     st.plotly_chart(
@@ -529,16 +569,23 @@ def _render_index_charts(date_min, date_max, key_prefix: str) -> None:
     st.caption(
         "上の空売り比率と同じ期間で表示しています。EMAは表示期間より前の助走データを含めて"
         "計算しています。TOPIXは公開データに始値・高値・安値が無いためライン表示のみ"
-        "（出所: nikkei225jp.com／日経平均の四本値は Yahoo ^N225）。"
+        "（出所: 日経平均は Yahoo ^N225、欠けた終値は stock-marketdata.com で補完／"
+        "TOPIX は J-Quants の保存値）。"
     )
+    missing = missing_index_note(close_df, ohlc_df)
+    if missing:
+        st.caption(f"⚠️ {missing}")
 
 
 def _short_as_of(as_of: str) -> str:
     """カード表示用にデータ時点を短縮（準リアルタイムは時刻、日次は M/D）。"""
     if not as_of:
         return ""
-    if " " in as_of:  # "06-04 22:41"（準リアルタイム）→ 時刻
-        return as_of.split(" ", 1)[1]
+    if " " in as_of:  # "06-04 22:41"（取引中の値）→ 今日なら時刻だけ
+        day, clock = as_of.split(" ", 1)
+        today = pd.Timestamp.now(tz="Asia/Tokyo").strftime("%m-%d")
+        month, date_ = day.split("-")
+        return clock if day == today else f"{int(month)}/{int(date_)} {clock}"
     parts = as_of.split("-")  # "2026-06-04" → "6/4"
     if len(parts) == 3:
         return f"{int(parts[1])}/{int(parts[2])}"
@@ -560,7 +607,7 @@ def _render_market_data_tab() -> None:
     with st.spinner("市場データを取得中..."):
         fetched_at, quotes = _cached_market_quotes()
 
-    st.caption(f"🕒 取得時刻: {fetched_at}（JST）／日経先物・ドル円は約10分遅れの準リアルタイム")
+    st.caption(f"🕒 取得時刻: {fetched_at}（JST）／取引時間中のものは遅延つきの取引中の値")
 
     ok_quotes = [q for q in quotes if q.ok]
     if not ok_quotes:
@@ -590,13 +637,22 @@ def _render_market_data_tab() -> None:
         cols = st.columns(min(len(cat_quotes), 4))
         for i, q in enumerate(cat_quotes):
             with cols[i % len(cols)]:
-                delta = q.change_text if q.ok else None
+                # 前日比が無いときに "—" を渡すと上向きの矢印が付くため、文字で示す
+                has_change = q.change is not None
+                delta = q.change_text if has_change else ("前日比は未取得" if q.ok else None)
                 label = f"{q.label}　🕒{_short_as_of(q.as_of)}" if q.as_of else q.label
-                st.metric(label=label, value=q.value_text, delta=delta)
+                st.metric(
+                    label=label,
+                    value=q.value_text,
+                    delta=delta,
+                    delta_color="normal" if has_change else "off",
+                )
 
     st.caption(
-        "出所: nikkei225jp.com（日経VIのみ stock-marketdata.com）。各カードの🕒はそのデータ時点"
-        "（時刻=準リアルタイム、日付=その営業日の終値）。日経先物は大取・CME、前日比は前日終値（清算値）比。"
+        "出所: Yahoo Finance（TOPIXは J-Quants の保存値、日経VIは stock-marketdata.com、"
+        "日経平均の欠けた終値も stock-marketdata.com で補完）。各カードの🕒はそのデータ時点"
+        "（時刻=日本時間の取引中の値、日付=現地営業日の終値）。前日比は1つ前の日足の終値比。"
+        "日経225先物(大取)は配信停止により取得元がありません。"
     )
 
     # NT倍率（日経平均 ÷ TOPIX）の推移
@@ -606,15 +662,16 @@ def _render_market_data_tab() -> None:
         st.caption("NT倍率データを取得できませんでした（時間をおいて再試行してください）。")
     else:
         latest = float(nt_df["nt_ratio"].iloc[-1])
-        prev = float(nt_df["nt_ratio"].iloc[-2]) if len(nt_df) >= 2 else None
-        delta = f"{latest - prev:+.3f}" if prev is not None else None
-        st.metric("現在のNT倍率", f"{latest:.2f}", delta=delta)
+        prev = nt_df["nt_ratio"].iloc[-2] if len(nt_df) >= 2 else None
+        delta = f"{latest - prev:+.3f}" if pd.notna(prev) else None
+        as_of = nt_df["date"].iloc[-1]
+        st.metric(f"NT倍率（{as_of.month}/{as_of.day} 終値）", f"{latest:.2f}", delta=delta)
         fig = px.line(nt_df, x="date", y="nt_ratio", title="NT倍率の推移（直近6ヶ月）")
         fig.update_layout(yaxis_title="NT倍率", xaxis_title="", height=320)
         st.plotly_chart(fig, use_container_width=True)
         st.caption(
             "NT倍率＝日経平均÷TOPIX。高いほど値がさ/グロース優位、低いほど内需/バリュー優位。"
-            "出所: nikkei225jp.com（実日経平均・実TOPIXの日次値）。"
+            "両指数の終値が揃った日だけ計算（出所: Yahoo ^N225・stock-marketdata.com／J-Quants）。"
         )
 
 

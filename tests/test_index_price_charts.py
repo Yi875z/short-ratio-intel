@@ -4,8 +4,6 @@
 TOPIX は無料・認証不要の範囲に四本値が存在しない（2026-08-25 調査）。
 「TOPIX は必ずライン」「四本値が無ければ日経もラインへ落ちる」を壊さないことを固定する。
 """
-import datetime as dt
-
 import pandas as pd
 
 import src.data_fetcher.us_price_client as us_price_client
@@ -15,11 +13,13 @@ from app.streamlit_app import (
     build_nikkei_figure,
     build_topix_figure,
     clip_to_window,
+    missing_index_note,
+    usable_ema_periods,
 )
 
 
 def _close_frame():
-    """_fetch_site_nikkei_topix() が返す形（date/nikkei/topix/nt_ratio）"""
+    """_fetch_nikkei_topix() が返す形（date/nikkei/topix/nt_ratio）"""
     return pd.DataFrame({
         "date": pd.to_datetime(["2026-08-18", "2026-08-19", "2026-08-20", "2026-08-21"]),
         "nikkei": [65000.0, 65300.0, 66216.79, 66016.36],
@@ -58,45 +58,29 @@ class _StubPriceClient:
 # ──────────────────────────────────────────────────────────────
 # 終値時系列（日経平均・TOPIX 共通）
 # ──────────────────────────────────────────────────────────────
-def test_close_history_filters_by_date_range(monkeypatch):
-    monkeypatch.setattr(mq, "_fetch_site_nikkei_topix", _close_frame)
+def test_close_history_passes_start_and_clips_end(monkeypatch):
+    started = []
+    monkeypatch.setattr(
+        mq, "_fetch_nikkei_topix", lambda start: started.append(start) or _close_frame()
+    )
 
-    out = mq.fetch_nikkei_topix_close_history("2026-08-19", "2026-08-20")
+    out = mq.fetch_nikkei_topix_close_history("2026-08-18", "2026-08-20")
 
     assert list(out.columns) == ["date", "nikkei", "topix"]
-    assert len(out) == 2
-    assert out["date"].min() == pd.Timestamp("2026-08-19")
+    assert started[0].isoformat() == "2026-08-18"
     assert out["date"].max() == pd.Timestamp("2026-08-20")
 
 
 def test_close_history_without_range_returns_everything(monkeypatch):
-    monkeypatch.setattr(mq, "_fetch_site_nikkei_topix", _close_frame)
+    monkeypatch.setattr(mq, "_fetch_nikkei_topix", lambda start: _close_frame())
 
     assert len(mq.fetch_nikkei_topix_close_history()) == 4
 
 
 def test_close_history_returns_none_when_source_fails(monkeypatch):
-    monkeypatch.setattr(mq, "_fetch_site_nikkei_topix", lambda: None)
+    monkeypatch.setattr(mq, "_fetch_nikkei_topix", lambda start: None)
 
     assert mq.fetch_nikkei_topix_close_history("2026-08-01", "2026-08-31") is None
-
-
-def test_site_series_is_stamped_to_the_jst_trading_day(monkeypatch):
-    """nikkei225jp.com の足は 15:00 UTC（＝翌 00:00 JST）スタンプ。
-
-    生の ms をそのまま日付にすると取引日が1日前へずれ、Yahoo の四本値や
-    空売り比率チャートと横軸が食い違う（2026-08-25 に実データで検出して修正）。
-    """
-    ms = int(dt.datetime(2026, 8, 20, 15, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
-    monkeypatch.setattr(
-        mq,
-        "_load_series",
-        lambda code: [[ms, 66016.36 if code == mq._NT_NIKKEI_CODE else 4067.29]],
-    )
-
-    out = mq._fetch_site_nikkei_topix()
-
-    assert out["date"].iloc[0] == pd.Timestamp("2026-08-21")
 
 
 # ──────────────────────────────────────────────────────────────
@@ -255,3 +239,30 @@ def test_topix_never_gets_an_ema_overlay():
     fig = build_topix_figure(close)
 
     assert _trace_types(fig) == ["Scatter"]
+
+
+def test_ema_is_not_drawn_without_enough_warmup():
+    """補完元（約30営業日）だけに落ちた日に、初期値に引きずられたEMAを出さない。"""
+    def frame(n):
+        days = pd.bdate_range(end="2026-12-15", periods=n)
+        return pd.DataFrame({"date": days, "nikkei": 58000.0, "topix": 3800.0})
+
+    assert usable_ema_periods(frame(30), "2026-12-01", (20, 60, 120)) == []
+    assert usable_ema_periods(frame(430), "2026-11-04", (20, 60, 120)) == [20, 60, 120]
+
+
+def test_missing_days_are_written_out():
+    frame = _close_frame()
+    assert missing_index_note(frame) == ""
+    frame.loc[1, "nikkei"] = None
+    frame.loc[3, "topix"] = None
+    note = missing_index_note(frame, _ohlc_frame())
+    assert "日経平均の終値が未取得: 8/19" in note
+    assert "TOPIXの終値が未取得: 8/21" in note
+    assert "四本値が未取得（足なし）: 8/18、8/19" in note
+
+
+def test_ema_leaves_a_gap_where_the_close_is_missing():
+    frame = _close_frame()
+    frame.loc[2, "nikkei"] = None
+    assert pd.isna(add_ema_columns(frame, "nikkei", (20,))["ema20"].iloc[2])

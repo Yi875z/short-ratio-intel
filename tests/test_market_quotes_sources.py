@@ -1,0 +1,196 @@
+"""市場データの取得元切り替え（Yahoo・stock-marketdata.com・DB）の決定論テスト。ネットワーク非依存。
+
+守りたいこと: 取引中の値を終値と言わない／欠損を前日の値で埋めない／
+欠けた日をまたいだ差を前日比として出さない。
+"""
+import datetime as dt
+
+import pandas as pd
+import pytest
+
+import src.macro_context.market_quotes as mq
+
+_JST = dt.timezone(dt.timedelta(hours=9))
+
+
+def _ts(text: str) -> int:
+    return int(dt.datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=_JST).timestamp())
+
+
+def _payload(bars, market, price, start="2026-12-16 09:00", end="2026-12-16 15:30", volumes=None):
+    """bars: [(JST時刻, 終値)]。東京市場の形で chart API の応答を組み立てる。"""
+    closes = [c for _, c in bars]
+    return {"chart": {"result": [{
+        "meta": {
+            "gmtoffset": 32400, "regularMarketTime": _ts(market), "regularMarketPrice": price,
+            "currentTradingPeriod": {"regular": {"start": _ts(start), "end": _ts(end)}},
+        },
+        "timestamp": [_ts(t) for t, _ in bars],
+        "indicators": {"quote": [{"close": closes, "volume": volumes or [1000] * len(bars)}]},
+    }]}}
+
+
+_BARS = [("2026-12-14 09:00", 58683.56), ("2026-12-15 09:00", None), ("2026-12-16 09:00", 58100.0)]
+_ITEM = ("日経平均(現物)", "^N225", "日本株", "pt")
+
+
+@pytest.mark.parametrize("market, now, live", [
+    ("2026-12-16 13:39", "2026-12-16 13:54", True),   # 取引中
+    ("2026-12-16 15:12", "2026-12-16 15:32", True),   # 終了後だが配信が追いついていない
+    ("2026-12-16 15:30", "2026-12-16 16:00", False),  # 終値が確定
+])
+def test_in_session_detection(market, now, live):
+    series = mq._parse_yahoo_series(_payload(_BARS, market, 58100.0), "^N225", now=_ts(now))
+    assert series.in_session is live
+
+
+def test_before_open_the_last_bar_is_a_close():
+    payload = _payload(_BARS[:1], "2026-12-14 15:30", 58683.56,
+                       start="2026-12-15 09:00", end="2026-12-15 15:30")
+    assert mq._parse_yahoo_series(payload, "^N225", now=_ts("2026-12-15 08:00")).in_session is False
+
+
+def test_trailing_empty_bars():
+    """未来側の空の足は捨てる。最新日の終値だけ抜けたときは meta の最終値を使う。"""
+    bars = [("2026-12-14 09:00", 58683.56), ("2026-12-15 09:00", None)]
+    before_open = _payload(bars, "2026-12-14 15:30", 58683.56,
+                           start="2026-12-15 09:00", end="2026-12-15 15:30")
+    series = mq._parse_yahoo_series(before_open, "^N225", now=_ts("2026-12-15 08:00"))
+    assert series.bars == [("2026-12-14", 58683.56)]
+    assert series.in_session is False
+
+    closed = _payload(bars, "2026-12-15 15:45", 58198.21)
+    series = mq._parse_yahoo_series(closed, "^N225", now=_ts("2026-12-16 08:00"))
+    assert series.bars[-1] == ("2026-12-15", 58198.21)
+
+
+def test_change_is_missing_when_the_previous_bar_is_missing():
+    """12/15 が欠けているとき、12/14 との差を前日比にしない。"""
+    series = mq._parse_yahoo_series(_payload(_BARS, "2026-12-16 13:39", 58100.0), "^N225",
+                                    now=_ts("2026-12-16 13:54"))
+    quote = mq._quote_from_series(_ITEM, series)
+    assert quote.ok and quote.value == 58100.0
+    assert quote.change is None and quote.change_pct is None and quote.change_text == "—"
+    assert quote.as_of == "12-16 13:39"
+
+
+def test_missing_latest_close_is_an_error_not_yesterdays_value():
+    series = mq._YahooSeries([("2026-12-14", 1.0), ("2026-12-15", None)], 0, False)
+    quote = mq._quote_from_series(_ITEM, series)
+    assert not quote.ok and quote.value is None and "2026-12-15" in quote.error
+
+
+def _futures_payload(bars, market, price, volumes):
+    """ニューヨーク時間の先物。bars の時刻は JST（14:00 JST = 0:00 ET）。"""
+    payload = _payload(bars, market, price, volumes=volumes)
+    payload["chart"]["result"][0]["meta"]["gmtoffset"] = -18000
+    return payload
+
+
+@pytest.mark.parametrize("bars, market", [
+    # 0時ET前: 取引中の値の行が前日の日付で付く
+    ([("2026-12-14 14:00", 77.52), ("2026-12-15 14:00", 76.08), ("2026-12-16 13:44", 76.57)], "2026-12-16 13:44"),
+    # 0時ETの直後: 取引中の値の行がまだ無い
+    ([("2026-12-14 14:00", 77.52), ("2026-12-15 14:00", 76.08)], "2026-12-16 13:52"),
+    # 当日の日足が出来た後
+    ([("2026-12-15 14:00", 76.08), ("2026-12-16 14:00", 76.57)], "2026-12-16 20:00"),
+])
+def test_futures_are_live_and_compare_with_the_previous_trade_date(bars, market):
+    payload = _futures_payload(bars, market, 76.57, [9000] * len(bars))
+    quote = mq._quote_from_series(("WTI原油", "CL=F", "", "$"), mq._parse_yahoo_series(payload, "CL=F"))
+    assert quote.value == 76.57 and quote.change == pytest.approx(0.49)
+    assert quote.as_of == market[5:]  # 終値ではなく時刻を付ける
+
+
+def test_thin_futures_bar_is_treated_as_missing():
+    """限月切り替え期の出来高1の足を前日終値に使わない（2026-12-15 の NIY=F で発生）。"""
+    bars = [("2026-12-15 14:00", 56570.0), ("2026-12-16 13:43", 58260.0)]
+    payload = _futures_payload(bars, "2026-12-16 13:43", 58260.0, [1, 6371])
+    quote = mq._quote_from_series(_ITEM, mq._parse_yahoo_series(payload, "NIY=F"))
+    assert quote.value == 58260.0 and quote.change is None
+
+
+# ── stock-marketdata.com による補完 ─────────────────────────────
+_SMD_HTML = """<table><thead><tr><th>\n日付\n</th><th>日経平均株価</th><th>前日比</th></tr></thead><tbody>
+<tr><td>2026年12月15日</td><td>58,198.21</td><td><span>-485.35</span></td></tr>
+<tr><td>2026年12月4日</td><td>60,000.00</td><td><span>+1.00</span></td></tr></tbody></table>"""
+
+
+def test_smd_table_parsing_and_header_guard():
+    assert mq._parse_smd_nikkei(_SMD_HTML) == {"2026-12-15": 58198.21, "2026-12-04": 60000.0}
+    assert mq._parse_smd_nikkei(_SMD_HTML.replace("日経平均株価", "TOPIX")) == {}
+
+
+def test_gaps_are_filled_only_where_yahoo_is_missing():
+    bars = [("2026-12-11", 57564.61), ("2026-12-15", None)]
+    filled = mq._fill_nikkei_gaps(
+        bars, {"2026-12-01": 1.0, "2026-12-11": 57564.6, "2026-12-14": 58683.56, "2026-12-15": 58198.21}
+    )
+    assert filled == [("2026-12-11", 57564.61), ("2026-12-14", 58683.56), ("2026-12-15", 58198.21)]
+
+
+def test_conflicting_source_is_not_used_for_filling():
+    bars = [("2026-12-14", 58683.56), ("2026-12-15", None)]
+    assert mq._fill_nikkei_gaps(bars, {"2026-12-14": 3815.36, "2026-12-15": 3785.84}) == bars
+
+
+def test_falls_back_to_smd_when_yahoo_is_blocked(monkeypatch):
+    def blocked(*_):
+        raise ConnectionError
+    monkeypatch.setattr(mq, "_fetch_yahoo_series", blocked)
+    monkeypatch.setattr(mq, "_fetch_smd_nikkei", lambda: {"2026-12-14": 58683.56, "2026-12-15": 58198.21})
+    series = mq._fetch_nikkei_series(dt.date(2026, 12, 1))
+    assert series.bars[-1] == ("2026-12-15", 58198.21) and not series.in_session
+
+
+# ── 日経平均・TOPIX の時系列とNT倍率 ────────────────────────────
+def _topix(*rows):
+    return pd.DataFrame(rows, columns=["date", "topix_close", "topix_prev_close"])
+
+
+def test_history_excludes_live_value_and_keeps_gaps(monkeypatch):
+    series = mq._YahooSeries(
+        [("2026-12-11", 57000.0), ("2026-12-14", None), ("2026-12-15", 58000.0), ("2026-12-16", 58100.0)],
+        _ts("2026-12-16 13:39"), True,
+    )
+    monkeypatch.setattr(mq, "_fetch_nikkei_series", lambda start: series)
+    monkeypatch.setattr(mq, "_load_topix_rows", lambda start: _topix(
+        ("2026-12-11", 3800.0, None), ("2026-12-14", 3815.0, 3800.0), ("2026-12-15", 3785.0, 3815.0)))
+
+    out = mq._fetch_nikkei_topix(dt.date(2026, 12, 1))
+    assert out["date"].max() == pd.Timestamp("2026-12-15")  # 取引中の 12/16 は終値ではない
+    assert pd.isna(out["nikkei"].iloc[1]) and out["topix"].iloc[1] == 3815.0
+
+    nt = mq.fetch_nt_ratio_history()
+    assert len(nt) == 3 and pd.isna(nt["nt_ratio"].iloc[1])  # 詰めない
+
+
+def test_history_survives_a_database_failure(monkeypatch):
+    def broken(_):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(mq, "_fetch_nikkei_series",
+                        lambda start: mq._YahooSeries([("2026-12-15", 58198.21)], 0, False))
+    monkeypatch.setattr(mq, "_load_topix_rows", broken)
+    out = mq._fetch_nikkei_topix(dt.date(2026, 12, 1))
+    assert out["nikkei"].iloc[0] == 58198.21 and pd.isna(out["topix"].iloc[0])
+    assert mq.fetch_nt_ratio_history() is None
+
+
+def test_topix_quote_uses_stored_previous_close(monkeypatch):
+    item = ("TOPIX", "TOPIX", "日本株", "pt")
+    monkeypatch.setattr(mq, "_load_topix_rows", lambda start: _topix(("2026-12-15", 3785.84, 3815.36)))
+    quote = mq._topix_quote(item, dt.date(2026, 12, 1))
+    assert quote.change_text == "-29.52 (-0.77%)" and quote.as_of == "2026-12-15"
+    monkeypatch.setattr(mq, "_load_topix_rows", lambda start: _topix(("2026-12-15", 3785.84, None)))
+    assert mq._topix_quote(item, dt.date(2026, 12, 1)).change is None
+
+
+def test_prompt_states_the_time_of_each_value(monkeypatch):
+    monkeypatch.setattr(mq, "_latest_nt_ratio", lambda: (15.37, "2026-12-15"))
+    block = mq.build_market_quotes_prompt_block([
+        mq.Quote("日経平均(現物)", "^N225", "日本株", "pt", 58100.0, None, None, True, "", "12-16 13:39"),
+        mq.Quote("S&P500", "^GSPC", "米国株", "pt", 6893.46, -91.12, -1.3, True, "", "2026-12-15"),
+        mq._osaka_futures_unavailable(),
+    ])
+    assert "12-16 13:39 JST時点・取引中の値" in block and "2026-12-15 終値" in block
+    assert "未取得（実測扱いせず断定しない）: 日経225先物(大取)" in block

@@ -23,7 +23,7 @@ def test_insert_nikkei_vi_goes_right_after_vix():
     vi = _q("日経VI", "NKVI")
     daily = [
         _q("米10年金利", "811"),
-        _q("VIX恐怖指数", "621"),
+        _q("VIX恐怖指数", "^VIX"),
         _q("WTI原油", "921"),
     ]
     out = _insert_nikkei_vi(daily, vi)

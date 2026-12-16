@@ -117,15 +117,18 @@
     6営業日前との比較を「前日比」として画面とAIに出してしまう（2026-09-01 で実際に発生）
   - RSSニュース（feedparser・ロイター/日経/Bloomberg/Google News）
   - 業種別株価指数の騰落率: nikkei225jp.com の履歴JS（`src/macro_context/sector_price.py`）。
+    **2026-12-16 時点で 404＝取得不可。代わりの取得元は未決定**。
     値に業種名が付かず**並び順のみが同定手段**のため、仕様は `docs/data_sources/sector_price_index.md` を正とする
   - 米国: FINRA CNMS（日次フロー）/ FINRA公式API（空売り残高・隔週）/ Yahoo chart API（日足）。いずれも認証不要
-  - 指数の値動き: 日経平均の四本値は Yahoo chart API `^N225`、日経平均・TOPIXの終値は nikkei225jp.com。
+  - 指数・市場データ（2026-12-16 切り替え。nikkei225jp.com の日次JSONは 404、robots.txt も `/_data/` を禁止）:
+    日経平均・米国指数・為替・金利・商品・CME日経先物は Yahoo chart API、日経平均の欠けた終値は
+    stock-marketdata.com（直近30営業日）、TOPIXの終値は DB の `market_breadth_daily.topix_close`（J-Quants由来）。
+    取引中の値を終値として扱わない・前日比は1つ前の足とだけ比べる・欠損は埋めない。
+    日経225先物(大取)は取得元なし。先物の出来高が極端に少ない足は限月切り替え期の不完全データなので使わない
     **TOPIXの四本値は無料・認証不要の範囲には存在しない**（Yahooは `^TPX`/`^TOPX`/`998405.T` すべて空、
     stock-marketdata.com は終値のみ）。連動ETFで代用すると縦軸がETF価格になるため使わない。
     ただし 2026-08-31 の J-Quants Light 契約以降、**TOPIXの四本値は `/indices/bars/daily/topix` で取得できる**
-    （需給モニターの騰落率はこちらを正とする。既存の指数チャートは従来のまま）。
-    nikkei225jp.com の足は 15:00 UTC＝翌 00:00 JST スタンプなので、日付変換は必ず `_jst_date()` を通す
-    （生の ms を使うと取引日が1日ずれる。2026-08-25 に実データで検出して修正）
+    （需給モニターの騰落率と、指数チャートの終値はこちらを正とする）。
   - 騰落銘柄数・TOPIX・取引カレンダー: **J-Quants API v2**（Light 契約、`x-api-key` ヘッダ・有効期限なし）。
     全銘柄日足と上場銘柄一覧から騰落銘柄数を自前で数える。契約プランの可否・算出ルール・
     公表値との差は `docs/data_sources/market_breadth_jquants.md` を正とする。

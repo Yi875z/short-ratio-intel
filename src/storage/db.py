@@ -1151,18 +1151,23 @@ def save_house_view(content: str) -> None:
     upsert_knowledge_document(HOUSE_VIEW_KEY, content, filename="house_view")
 
 
+def read_house_view() -> Optional[tuple[str, datetime]]:
+    """保存済みハウスビューを (本文, 更新日時UTC) で返す。無ければ None。読み込めなければ例外。"""
+    engine = get_db_engine()
+    with Session(engine) as session:
+        row = session.execute(
+            select(KnowledgeDocument.content, KnowledgeDocument.updated_at)
+            .where(KnowledgeDocument.key == HOUSE_VIEW_KEY)
+        ).one_or_none()
+    if not row or not (row[0] or "").strip():
+        return None
+    return (row[0], row[1])
+
+
 def get_house_view() -> Optional[tuple[str, datetime]]:
-    """保存済みハウスビューを (本文, 更新日時UTC) で返す。無ければ None。DB未接続も None。"""
+    """read_house_view と同じ。ただしDB未接続・失敗も None（保存の判断には使わない）。"""
     try:
-        engine = get_db_engine()
-        with Session(engine) as session:
-            row = session.execute(
-                select(KnowledgeDocument.content, KnowledgeDocument.updated_at)
-                .where(KnowledgeDocument.key == HOUSE_VIEW_KEY)
-            ).one_or_none()
-        if not row or not (row[0] or "").strip():
-            return None
-        return (row[0], row[1])
+        return read_house_view()
     except Exception as e:  # noqa: BLE001 取得失敗で本処理を止めない
         logger.warning(f"ハウスビューDB取得に失敗: {e}")
         return None

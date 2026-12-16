@@ -1,6 +1,8 @@
 """選んだ画面だけを実行し、入力とメモを失わず、品質履歴はボタンでだけ計算することを確かめる。"""
 from types import SimpleNamespace
 
+from datetime import datetime
+
 import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -84,7 +86,7 @@ def test_only_the_selected_page_runs(calls, monkeypatch, page):
 def _stub_theme_and_report(monkeypatch, house="保存済みの相場観"):
     view = SimpleNamespace(content=house, is_stale=lambda: False, updated_label=lambda: "x", age_days=0)
     stubs = {
-        "load_house_view": lambda: view,
+        "load_house_view_for_edit": lambda: view,
         "_render_institutional_flow_section": lambda *_: None,
         "get_ai_report": lambda *_: None,
         "get_market_theme_snapshots": lambda *_: [],
@@ -127,6 +129,114 @@ def test_house_view_editor_follows_a_newly_saved_value(calls, monkeypatch):
     assert _house_editor(app).value == "保存済みの相場観"
     view.content = "別の端末で更新した相場観"
     assert _house_editor(_ok(app.run())).value == "別の端末で更新した相場観"
+
+
+def _stub_house_db(monkeypatch, content):
+    """保存先だけを差し替え、実際の読み込み・保存の経路を通す。"""
+    import src.macro_context.house_view as house_module
+
+    db = {"content": content, "failures": 0, "before_read": None, "saved": []}
+
+    def read():
+        if db["before_read"]:
+            db["before_read"]()
+        if db["failures"]:
+            db["failures"] -= 1
+            raise RuntimeError("DB down")
+        return (db["content"], datetime.utcnow()) if db["content"] else None
+
+    def save(text):
+        assert app_module.save_job_lock.locked()  # 取得・判定・生成と重ならない
+        db["saved"].append(text)
+        db["content"] = text
+
+    monkeypatch.setattr(house_module, "read_house_view", read)
+    monkeypatch.setattr(house_module, "save_house_view", save)
+    monkeypatch.setattr(app_module, "load_house_view_for_edit", house_module.load_house_view_for_edit)
+    # AppTest は st.rerun の後もボタンを押したままにし、繰り返しが終わらないため止める
+    monkeypatch.setattr(app_module.st, "rerun", lambda: None)
+    return db
+
+
+def _house_app():
+    def page():
+        import app.streamlit_app as app_module
+
+        app_module._keep_inputs()
+        app_module._render_house_view_editor()
+
+    return _ok(AppTest.from_function(page).run(timeout=30))
+
+
+def _save_house(app):
+    return _ok(app.button(key="save_house_view").click().run(timeout=30))
+
+
+def test_house_view_survives_a_failed_read_while_saving(monkeypatch):
+    """読み込みの失敗を「未設定」と取り違え、保存済みの内容と書きかけを空にしない。"""
+    db = _stub_house_db(monkeypatch, "A")
+    app = _house_app()
+    _house_editor(app).input("B")
+    db["failures"] = 1
+    _save_house(app)
+    assert any("読み込めませんでした" in e.value for e in app.error)
+    assert db["saved"] == [] and db["content"] == "A"
+    assert _house_editor(_ok(app.run())).value == "B"
+    _save_house(app)
+    assert db["saved"] == ["B"]
+
+
+def test_house_view_conflict_keeps_the_draft_and_is_shown_before_overwriting(monkeypatch):
+    db = _stub_house_db(monkeypatch, "A")
+    app = _house_app()
+    _house_editor(app).input("B")
+    db["content"] = "C"  # 別の端末が先に保存した
+    _save_house(app)
+    assert db["saved"] == [] and _house_editor(app).value == "B"
+    assert any("別の端末" in w.value for w in app.warning) and app.code[0].value == "C"
+    db["content"] = "D"  # 見ていない内容にもう一度変わったら、上書きせずに見せ直す
+    _save_house(app)
+    assert db["saved"] == [] and app.code[0].value == "D"
+    _save_house(app)
+    assert db["saved"] == ["B"]
+    assert not _ok(app.run()).warning
+
+
+def test_house_view_conflict_can_drop_the_draft(monkeypatch):
+    db = _stub_house_db(monkeypatch, "A")
+    app = _house_app()
+    _house_editor(app).input("B")
+    db["content"] = "C"
+    _ok(app.run())
+    _ok(app.button(key="discard_house_view_draft").click().run())
+    assert _house_editor(app).value == "C" and not app.warning and db["saved"] == []
+
+
+def test_house_view_changed_just_before_saving_is_not_overwritten(monkeypatch):
+    """画面を描いた後、保存する直前に別の端末が保存した場合。"""
+    db = _stub_house_db(monkeypatch, "A")
+    app = _house_app()
+    _house_editor(app).input("B")
+    reads = []
+
+    def update_on_second_read():
+        reads.append(1)
+        if len(reads) == 2:
+            db["content"] = "C"
+
+    db["before_read"] = update_on_second_read
+    _save_house(app)
+    assert db["saved"] == [] and db["content"] == "C"
+
+
+def test_house_view_is_not_saved_while_a_job_is_running(monkeypatch):
+    db = _stub_house_db(monkeypatch, "A")
+    app = _house_app()
+    _house_editor(app).input("B")
+    with app_module._exclusive_job():
+        _save_house(app)
+    assert db["saved"] == [] and any("実行中" in w.value for w in app.warning)
+    assert _house_editor(_ok(app.run())).value == "B"
 
 
 def test_house_view_editor_does_not_revive_an_old_draft(calls, monkeypatch):
@@ -182,6 +292,48 @@ def test_theme_judgement_gets_the_signal_history(calls, monkeypatch):
     assert "_attach_flow_signal_history" not in calls
     _ok(next(b for b in app.button if b.label == "市場テーマを判定").click().run())
     assert calls[-2:] == ["_attach_flow_signal_history", "build"]
+
+
+def _stub_changing_summary(monkeypatch, summaries):
+    """当日集計を呼び出しごとに変える（画面を開いた後に別の端末が取得した状況）。"""
+    calc = SimpleNamespace(
+        get_today_summary=lambda day: summaries.pop(0) if len(summaries) > 1 else summaries[0],
+        get_weekly_trend=lambda day, days: pd.DataFrame(),
+    )
+    monkeypatch.setattr(app_module, "RatioCalculator", lambda: calc)
+
+
+def test_theme_judgement_uses_data_read_after_taking_the_lock(calls, monkeypatch):
+    _stub_theme_and_report(monkeypatch)
+    used = []
+    monkeypatch.setattr(app_module, "build_market_context_bundle", lambda **kw: used.append(
+        (kw["today_summary"]["v"], app_module.save_job_lock.locked())) or SimpleNamespace(
+        combined_news_text="", fetched_news=[], to_prompt_block=lambda: ""))
+    monkeypatch.setattr(app_module, "build_theme_snapshot_dicts", lambda *_, **__: [])
+    monkeypatch.setattr(app_module, "save_market_theme_snapshots", lambda *_: None)
+    monkeypatch.setattr(app_module, "save_market_news_snapshots", lambda *_: None)
+    _stub_changing_summary(monkeypatch, [{"v": "開いた時"}, {"v": "押した時"}, {"v": "読み直し"}])
+    app = _run("市場テーマ")
+    _ok(next(b for b in app.button if b.label == "市場テーマを判定").click().run())
+    assert used == [("読み直し", True)]
+
+
+@pytest.mark.parametrize("latest", [{"v": "読み直し"}, None])
+def test_report_uses_data_read_after_taking_the_lock(calls, monkeypatch, latest):
+    _stub_theme_and_report(monkeypatch)
+    used = []
+
+    def generate(day, today_summary, *_, **__):
+        used.append((today_summary["v"], app_module.save_job_lock.locked()))
+        raise RuntimeError("ここで止める")
+
+    monkeypatch.setattr(app_module, "GeminiReportGenerator", lambda: SimpleNamespace(generate_report=generate))
+    _stub_changing_summary(monkeypatch, [{"v": "開いた時"}, {"v": "押した時"}, latest])
+    app = _run("AIレポート")
+    next(b for b in app.button if b.label == "Gemini AIレポートを生成").click().run()
+    assert used == ([("読み直し", True)] if latest else [])
+    assert latest or any("中止しました" in e.value for e in app.error)
+    assert not app_module.save_job_lock.locked()
 
 
 _VERSIONS = [("2026-12-15", "19:00"), ("2026-12-14", "19:00")]
@@ -244,3 +396,29 @@ def test_failed_quality_history_is_not_kept(calls, monkeypatch):
     monkeypatch.setattr(app_module, "_build_report_quality_history_rows", fail)
     app.button(key="load_quality_history").click().run()
     assert app.exception and app_module._QUALITY_HISTORY_KEY not in app.session_state
+
+
+def test_failed_version_lookup_also_drops_the_previous_quality_history(calls, monkeypatch):
+    def fail():
+        raise RuntimeError("DB down")
+
+    _stub_history(monkeypatch, lambda dates: [{"date": d, "status": "良好", "score_pct": 90.0} for d in dates])
+    app = _run("履歴")
+    _ok(app.button(key="load_quality_history").click().run())
+    monkeypatch.setattr(app_module, "get_ai_report_versions", fail)
+    app.button(key="load_quality_history").click().run()
+    assert app.exception
+    monkeypatch.setattr(app_module, "get_ai_report_versions", lambda: list(_VERSIONS))
+    assert not _ok(app.run()).metric
+
+
+def test_quality_history_tells_when_a_report_changes_during_scoring(calls, monkeypatch):
+    def build(dates):
+        regenerated = [("2026-12-15", "20:30"), _VERSIONS[1]]
+        monkeypatch.setattr(app_module, "get_ai_report_versions", lambda: regenerated)
+        return [{"date": d, "status": "良好", "score_pct": 90.0} for d in dates]
+
+    _stub_history(monkeypatch, build)
+    app = _run("履歴")
+    _ok(app.button(key="load_quality_history").click().run())
+    assert any("再生成" in w.value for w in app.warning)

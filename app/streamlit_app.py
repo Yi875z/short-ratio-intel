@@ -15,6 +15,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from loguru import logger
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -34,7 +35,7 @@ from src.macro_context.event_calendar import (
     get_events_for_date,
     get_events_for_month,
 )
-from src.macro_context.house_view import load_house_view, store_house_view
+from src.macro_context.house_view import load_house_view_for_edit, store_house_view
 from src.macro_context.institutional_flow import diagnose_connection, fetch_investor_flow
 from src.macro_context.market_quotes import (
     fetch_nikkei_ohlc_history,
@@ -198,7 +199,7 @@ _QUALITY_HISTORY_KEY = "quality_history"
 
 
 @contextmanager
-def _exclusive_job():
+def _exclusive_job(changes_quality: bool = True):
     """保存を伴う処理を同時に1つだけにする。
 
     画面を切り替えても前の処理は裏で保存まで進む。その間にもう一度始めると、
@@ -209,7 +210,8 @@ def _exclusive_job():
         st.stop()
     try:
         # 保存後だと、切り替えで止まったときに古い採点結果が残るため、始める前に捨てる
-        st.session_state.pop(_QUALITY_HISTORY_KEY, None)
+        if changes_quality:
+            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
         yield
     finally:
         save_job_lock.release()
@@ -243,6 +245,13 @@ def _render_page(page: str, selected_date: str) -> None:
     if page == "🇺🇸 米国ショート":
         _render_us_flow_tab()
         return
+    if page == "AIレポート":
+        inputs = _load_report_inputs(selected_date)
+        if inputs is None:
+            st.warning(f"{selected_date} のデータが見つかりません。")
+            return
+        _render_ai_report_tab(selected_date, *inputs)
+        return
 
     calc = RatioCalculator()
     today_summary = calc.get_today_summary(selected_date)
@@ -266,13 +275,35 @@ def _render_page(page: str, selected_date: str) -> None:
         _render_breakdown(today_summary)
     elif page == "市場テーマ":
         _attach_flow_signals(today_summary, market_trend_df)
-        _render_market_theme_tab(selected_date, today_summary, market_trend_df)
-    elif page == "AIレポート":
-        weekly_df = calc.get_weekly_trend(selected_date, days=14)
-        anomalies = _detect_anomalies(today_summary, selected_date, weekly_df)
-        _attach_flow_signals(today_summary, market_trend_df)
-        _attach_flow_signal_history(today_summary, selected_date, market_trend_df)
-        _render_ai_report_tab(selected_date, today_summary, weekly_df, anomalies)
+        _render_market_theme_tab(selected_date)
+
+
+def _load_judgement_summary(selected_date: str) -> dict | None:
+    """テーマ判定とAIレポートに渡す当日集計（シグナルとその14日履歴つき）を読む。"""
+    today_summary = RatioCalculator().get_today_summary(selected_date)
+    if not today_summary:
+        return None
+    market_trend_df = get_market_short_ratio_df(to_date=selected_date)
+    _attach_flow_signals(today_summary, market_trend_df)
+    _attach_flow_signal_history(today_summary, selected_date, market_trend_df)
+    return today_summary
+
+
+def _load_report_inputs(selected_date: str) -> tuple[dict, pd.DataFrame, list] | None:
+    """AIレポートに渡す集計一式を読む。"""
+    today_summary = _load_judgement_summary(selected_date)
+    if today_summary is None:
+        return None
+    weekly_df = RatioCalculator().get_weekly_trend(selected_date, days=14)
+    return today_summary, weekly_df, _detect_anomalies(today_summary, selected_date, weekly_df)
+
+
+def _require_inputs(inputs):
+    """ロック取得後に読み直した集計を確かめる。無ければ保存へ進まない。"""
+    if inputs is None:
+        st.error("分析日のデータを読み込めなかったため、中止しました。保存済みの内容は変えていません。")
+        st.stop()
+    return inputs
 
 
 def _detect_anomalies(today_summary: dict, selected_date: str, weekly_df: pd.DataFrame) -> list:
@@ -1870,9 +1901,7 @@ def _render_breakdown(today_summary: dict) -> None:
         st.dataframe(_ja_frame(pd.DataFrame(signals)), hide_index=True, use_container_width=True)
 
 
-def _render_market_theme_tab(
-    selected_date: str, today_summary: dict, market_trend_df: pd.DataFrame
-) -> None:
+def _render_market_theme_tab(selected_date: str) -> None:
     st.subheader("市場テーマ調査")
     manual_news = st.text_area(
         "今日の市場メモ / 追加ニュース",
@@ -1892,7 +1921,8 @@ def _render_market_theme_tab(
 
     if st.button("市場テーマを判定", use_container_width=True):
         with _exclusive_job(), st.spinner(f"市場テーマを組み立て中...{_DO_NOT_SWITCH}"):
-            _attach_flow_signal_history(today_summary, selected_date, market_trend_df)
+            # 画面を開いた後に別の端末が取得していると古い集計のまま保存するため、ここで読む
+            today_summary = _require_inputs(_load_judgement_summary(selected_date))
             bundle = build_market_context_bundle(
                 target_date=selected_date,
                 today_summary=today_summary,
@@ -2005,7 +2035,15 @@ def _render_house_view_editor() -> None:
 
     平日19時の自動レポートもこの保存値を使うため、相場観が変わったら更新する。
     """
-    hv = load_house_view()
+    try:
+        hv = load_house_view_for_edit()
+    except Exception as error:  # noqa: BLE001 原因を問わず、読めない間は編集・保存させない
+        logger.warning(f"ハウスビューの読み込みに失敗: {type(error).__name__}")
+        st.error(
+            "ハウスビューを読み込めませんでした。保存済みの内容を消さないよう、編集と保存を止めています。"
+            "書きかけの内容は残っています。少し待ってから画面を更新してください。"
+        )
+        return
     has_view = bool(hv and hv.content.strip())
     with st.expander("🧭 運用者ハウスビュー（相場観アンカー｜全レポート共通）", expanded=not has_view):
         if has_view:
@@ -2021,11 +2059,21 @@ def _render_house_view_editor() -> None:
                 "未設定です。現在の相場観を入力すると、AIレポートの支配的マクロ背景の"
                 "起点になり、当日ニュースと突合されます（古い固定文より優先）。"
             )
-        # 保存値が変わったら（保存直後や別の端末での更新）、書きかけを捨てて新しい値を出す
         saved_text = hv.content if has_view else ""
-        if st.session_state.get("house_view_seen") != saved_text:
-            st.session_state["house_view_seen"] = saved_text
-            st.session_state["house_view_editor"] = saved_text
+        warned = _sync_house_view_editor(saved_text)
+        conflict = st.session_state["house_view_seen"] != saved_text
+        if conflict:
+            st.warning(
+                "書きかけの間に、保存済みのハウスビューが別の端末などで更新されました。下が今の保存内容です。"
+                "編集欄の書きかけはまだ保存していません。「ハウスビューを保存」を押すと、書きかけで上書きします。"
+            )
+            st.code(saved_text or "（未設定）", language=None)
+            st.button(
+                "書きかけを捨てて、今の保存内容にする",
+                key="discard_house_view_draft",
+                on_click=_adopt_house_view,
+                args=(saved_text,),
+            )
         text = st.text_area(
             "現在の相場観（主役テーマ・金利/為替/原油観・注目セクター・想定リスク等）",
             height=160,
@@ -2033,9 +2081,43 @@ def _render_house_view_editor() -> None:
             help="平日19時の自動レポートもこの内容を使います。相場観が変わったら更新してください。",
         )
         if st.button("ハウスビューを保存", key="save_house_view"):
-            store_house_view(text)
-            st.success("ハウスビューを保存しました。次回レポートから反映されます。")
+            # 上書きしてよいのは、利用者が画面で見た保存内容だけ。見ていない更新があれば先に見せる
+            if conflict and not warned:
+                return
+            with _exclusive_job(changes_quality=False):
+                latest = load_house_view_for_edit()
+                unchanged = (latest.content if latest else "") == saved_text
+                if unchanged:
+                    store_house_view(text)
+                    _adopt_house_view(text.strip(), editor=False)
+            if unchanged:
+                st.success("ハウスビューを保存しました。次回レポートから反映されます。")
             st.rerun()
+
+
+def _adopt_house_view(saved_text: str, editor: bool = True) -> None:
+    """編集の起点を、今の保存内容に合わせる。"""
+    st.session_state["house_view_seen"] = saved_text
+    st.session_state.pop("house_view_conflict", None)
+    if editor:
+        st.session_state["house_view_editor"] = saved_text
+
+
+def _sync_house_view_editor(saved_text: str) -> bool:
+    """保存内容が変わったとき、書きかけが無ければ編集欄へ反映し、あれば残して競合にする。
+
+    戻り値は、今の保存内容との競合を前の表示で知らせ済みか。
+    """
+    seen = st.session_state.get("house_view_seen")
+    if seen == saved_text and "house_view_editor" in st.session_state:
+        return False
+    draft = st.session_state.get("house_view_editor")
+    if draft is None or seen is None or draft.strip() in (seen.strip(), saved_text.strip()):
+        _adopt_house_view(saved_text)
+        return False
+    warned = st.session_state.get("house_view_conflict") == saved_text
+    st.session_state["house_view_conflict"] = saved_text
+    return warned
 
 
 def _render_institutional_flow_section(selected_date: str) -> None:
@@ -2114,7 +2196,15 @@ def _render_ai_report_tab(
 
     if st.button("Gemini AIレポートを生成", type="primary", use_container_width=True):
         with _exclusive_job(), st.spinner(f"Geminiでレポート生成中...{_DO_NOT_SWITCH}"):
-            quality_feedback = quality_feedback_preview if use_quality_feedback else ""
+            # 画面を開いた後に別の端末が取得・生成していると古い内容で保存するため、読み直す
+            _cached_sector_history.clear()
+            today_summary, weekly_df, anomalies = _require_inputs(_load_report_inputs(selected_date))
+            stored_report = get_ai_report(selected_date)
+            quality_feedback = (
+                _build_quality_feedback_for_regeneration(stored_report, selected_date, today_summary)
+                if use_quality_feedback
+                else ""
+            )
             before_quality_row = (
                 _build_report_quality_row_from_markdown(
                     report_date=selected_date,
@@ -2383,14 +2473,19 @@ def _render_report_quality_history(report_versions: list[tuple]) -> None:
     # 全レポートを採点し直すため数分かかる。押したときだけ計算し、結果はこの接続の間だけ持つ
     report_dates = [report_date for report_date, _ in report_versions]
     # ラベルを途中で変えると別のボタン扱いになり、次の1回のクリックが効かない
-    if st.button("品質履歴を読み込む", key="load_quality_history"):
-        st.session_state.pop(_QUALITY_HISTORY_KEY, None)  # 失敗したら前回の結果を出し続けない
+    # 前回の結果は、どの読み込みより先に捨てる（途中で失敗したときに出し続けないため）
+    if st.button(
+        "品質履歴を読み込む",
+        key="load_quality_history",
+        on_click=lambda: st.session_state.pop(_QUALITY_HISTORY_KEY, None),
+    ):
         with st.spinner(f"過去のレポートを採点中...数分かかることがあります{_DO_NOT_SWITCH}"):
             st.session_state[_QUALITY_HISTORY_KEY] = {
                 "rows": _build_report_quality_history_rows(report_dates),
                 "versions": list(report_versions),
                 "calculated_at": pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M"),
             }
+        report_versions = get_ai_report_versions()  # 採点中に再生成されていれば、下の警告に出す
     stored = st.session_state.get(_QUALITY_HISTORY_KEY)
     if not stored:
         st.caption(f"保存済みレポート{len(report_dates)}本の採点結果と推移を表示します。")

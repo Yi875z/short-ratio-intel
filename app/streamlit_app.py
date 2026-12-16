@@ -7,7 +7,7 @@ app/__pycache__/streamlit_app_original.cpython-311.pyc は削除せず残す。
 from __future__ import annotations
 
 import sys
-import zlib
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -85,7 +85,7 @@ from src.storage.db import (
     dates_with_breakdown,
     delete_short_ratio_records_for_dates,
     get_ai_report,
-    get_ai_report_dates,
+    get_ai_report_versions,
     load_ai_report_quality_comparison,
     get_market_news_snapshots,
     get_market_breadth_df,
@@ -97,6 +97,7 @@ from src.storage.db import (
     save_ai_report_quality_comparison,
     save_market_news_snapshots,
     save_market_theme_snapshots,
+    save_job_lock,
     upsert_market_short_ratio_records,
     upsert_short_ratio_records,
 )
@@ -183,16 +184,35 @@ _PAGES = [
 # 画面を切り替えても残す入力欄（キーの先頭一致）。日付や銘柄の選択は、戻ったときに
 # 古い日付を最新と誤解しないよう、ここに入れず既定値へ戻す。
 _KEPT_INPUT_PREFIXES = (
-    "market_memo_", "ai_memo_", "house_view_editor_",
+    "market_memo_", "ai_memo_", "house_view_",
     "market_auto_news_", "ai_auto_news_", "use_quality_feedback_",
     "index_style_", "index_ema_",
+    "pressure_breadth_scope",  # 戻ると需給の判定に使う市場が変わってしまう
 )
 
 
-# 画面の切り替えは再実行になり、実行中の処理を途中で止めることがある
+# 画面を切り替えると、完了の表示や結果の受け取りが途中で止まる
 _DO_NOT_SWITCH = "（完了するまで画面を切り替えないでください）"
 
 _QUALITY_HISTORY_KEY = "quality_history"
+
+
+@contextmanager
+def _exclusive_job():
+    """保存を伴う処理を同時に1つだけにする。
+
+    画面を切り替えても前の処理は裏で保存まで進む。その間にもう一度始めると、
+    古いほうが後から保存して新しい結果を上書きしうる。
+    """
+    if not save_job_lock.acquire(blocking=False):
+        st.warning("前の取得・判定・生成がまだ実行中です。少し待ってから、もう一度押してください。")
+        st.stop()
+    try:
+        # 保存後だと、切り替えで止まったときに古い採点結果が残るため、始める前に捨てる
+        st.session_state.pop(_QUALITY_HISTORY_KEY, None)
+        yield
+    finally:
+        save_job_lock.release()
 
 
 def _keep_inputs() -> None:
@@ -933,16 +953,14 @@ def _sidebar() -> str | None:
 
         if st.button("指定日を取得", use_container_width=True):
             target = target_preview_date
-            with st.spinner(f"{target} の空売りデータを取得中..."):
+            with _exclusive_job(), st.spinner(f"{target} の空売りデータを取得中..."):
                 result = fetch_and_store_short_ratio_date(target)
-            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
             _show_fetch_result(result)
             st.rerun()
 
         if st.button(f"直近{AUTO_FETCH_DAYS}営業日を取得", use_container_width=True):
-            with st.spinner("直近データを取得中..."):
+            with _exclusive_job(), st.spinner("直近データを取得中..."):
                 result = fetch_and_store_recent_short_ratio(AUTO_FETCH_DAYS)
-            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
             _show_fetch_result(result)
             st.rerun()
 
@@ -1208,7 +1226,10 @@ def _select_breadth_scope(breadth_frame: pd.DataFrame):
         return None, None
 
     scopes = list(breadth_frame["market_scope"])
-    default_index = scopes.index(DEFAULT_BREADTH_SCOPE) if DEFAULT_BREADTH_SCOPE in scopes else 0
+    if st.session_state.get("pressure_breadth_scope") not in scopes:
+        st.session_state["pressure_breadth_scope"] = (
+            DEFAULT_BREADTH_SCOPE if DEFAULT_BREADTH_SCOPE in scopes else scopes[0]
+        )
     labels = {
         row["market_scope"]: row["scope_label"] or row["market_scope"]
         for _, row in breadth_frame.iterrows()
@@ -1216,7 +1237,6 @@ def _select_breadth_scope(breadth_frame: pd.DataFrame):
     chosen = st.selectbox(
         "騰落銘柄数の対象市場",
         scopes,
-        index=default_index,
         format_func=lambda scope: labels.get(scope, scope),
         help=(
             "空売り集計は東証全体（外国株券等を含む）が対象で、この騰落銘柄数とは"
@@ -1871,7 +1891,7 @@ def _render_market_theme_tab(
         st.warning("TAVILY_API_KEY が未設定です。チェックしてもニュース取得はスキップされます。")
 
     if st.button("市場テーマを判定", use_container_width=True):
-        with st.spinner(f"市場テーマを組み立て中...{_DO_NOT_SWITCH}"):
+        with _exclusive_job(), st.spinner(f"市場テーマを組み立て中...{_DO_NOT_SWITCH}"):
             _attach_flow_signal_history(today_summary, selected_date, market_trend_df)
             bundle = build_market_context_bundle(
                 target_date=selected_date,
@@ -1889,7 +1909,6 @@ def _render_market_theme_tab(
                 selected_date,
                 [item.to_dict() for item in bundle.fetched_news],
             )
-            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
         st.session_state[f"context_preview_{selected_date}"] = bundle.to_prompt_block()
         st.success("市場テーマ判定を保存しました。")
 
@@ -2004,12 +2023,13 @@ def _render_house_view_editor() -> None:
             )
         # 保存値が変わったら（保存直後や別の端末での更新）、書きかけを捨てて新しい値を出す
         saved_text = hv.content if has_view else ""
-        editor_key = f"house_view_editor_{zlib.crc32(saved_text.encode('utf-8'))}"
-        st.session_state.setdefault(editor_key, saved_text)
+        if st.session_state.get("house_view_seen") != saved_text:
+            st.session_state["house_view_seen"] = saved_text
+            st.session_state["house_view_editor"] = saved_text
         text = st.text_area(
             "現在の相場観（主役テーマ・金利/為替/原油観・注目セクター・想定リスク等）",
             height=160,
-            key=editor_key,
+            key="house_view_editor",
             help="平日19時の自動レポートもこの内容を使います。相場観が変わったら更新してください。",
         )
         if st.button("ハウスビューを保存", key="save_house_view"):
@@ -2093,7 +2113,7 @@ def _render_ai_report_tab(
     _render_effective_model_caption()
 
     if st.button("Gemini AIレポートを生成", type="primary", use_container_width=True):
-        with st.spinner(f"Geminiでレポート生成中...{_DO_NOT_SWITCH}"):
+        with _exclusive_job(), st.spinner(f"Geminiでレポート生成中...{_DO_NOT_SWITCH}"):
             quality_feedback = quality_feedback_preview if use_quality_feedback else ""
             before_quality_row = (
                 _build_report_quality_row_from_markdown(
@@ -2135,7 +2155,6 @@ def _render_ai_report_tab(
                 model_used=generator.model_name,
             )
             save_ai_report_quality_comparison(selected_date, quality_comparison_markdown)
-            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
             st.session_state[f"quality_regen_comparison_{selected_date}"] = quality_comparison
             st.session_state[f"quality_regen_comparison_md_{selected_date}"] = (
                 quality_comparison_markdown
@@ -2347,10 +2366,11 @@ def _render_history_tab(selected_date: str) -> None:
     if data_dates:
         st.write(f"範囲: {min(data_dates)} 〜 {max(data_dates)}")
 
-    report_dates = get_ai_report_dates()
+    report_versions = get_ai_report_versions()
+    report_dates = [report_date for report_date, _ in report_versions]
     st.write(f"AIレポート: {len(report_dates)}本")
     if report_dates:
-        _render_report_quality_history(report_dates)
+        _render_report_quality_history(report_versions)
 
         selected_report_date = st.selectbox("レポート履歴", report_dates)
         report = get_ai_report(selected_report_date)
@@ -2358,26 +2378,32 @@ def _render_history_tab(selected_date: str) -> None:
             st.markdown(report.report_markdown)
 
 
-def _render_report_quality_history(report_dates: list[str]) -> None:
+def _render_report_quality_history(report_versions: list[tuple]) -> None:
     st.subheader("AIレポート品質履歴")
     # 全レポートを採点し直すため数分かかる。押したときだけ計算し、結果はこの接続の間だけ持つ
-    stored = st.session_state.get(_QUALITY_HISTORY_KEY)
-    if st.button("品質履歴を更新" if stored else "品質履歴を読み込む", key="load_quality_history"):
+    report_dates = [report_date for report_date, _ in report_versions]
+    # ラベルを途中で変えると別のボタン扱いになり、次の1回のクリックが効かない
+    if st.button("品質履歴を読み込む", key="load_quality_history"):
+        st.session_state.pop(_QUALITY_HISTORY_KEY, None)  # 失敗したら前回の結果を出し続けない
         with st.spinner(f"過去のレポートを採点中...数分かかることがあります{_DO_NOT_SWITCH}"):
-            stored = {
+            st.session_state[_QUALITY_HISTORY_KEY] = {
                 "rows": _build_report_quality_history_rows(report_dates),
-                "report_dates": list(report_dates),
+                "versions": list(report_versions),
                 "calculated_at": pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M"),
             }
-        st.session_state[_QUALITY_HISTORY_KEY] = stored
+    stored = st.session_state.get(_QUALITY_HISTORY_KEY)
     if not stored:
         st.caption(f"保存済みレポート{len(report_dates)}本の採点結果と推移を表示します。")
         return
 
-    st.caption(f"🕒 計算時点: {stored['calculated_at']}（JST）。その後の変更は「品質履歴を更新」で反映します。")
-    if stored["report_dates"] != list(report_dates):
-        st.warning("計算後にレポートが増減しています。下の内容は計算時点のものです。")
+    st.caption(f"🕒 計算時点: {stored['calculated_at']}（JST）。その後の変更は、もう一度読み込むと反映します。")
+    if stored["versions"] != list(report_versions):
+        st.warning("計算後にレポートが追加または再生成されています。下の採点は計算時点のものです。")
     quality_rows = stored["rows"]
+    scored = {row["date"] for row in quality_rows}
+    unscored = [report_date for report_date, _ in stored["versions"] if report_date not in scored]
+    if unscored:
+        st.warning(f"採点できなかったレポートがあります: {'、'.join(unscored[:5])}（{len(unscored)}本）")
     if not quality_rows:
         st.info("品質履歴を作成できるAIレポートがありません。")
         return

@@ -7,6 +7,7 @@
 """
 import json
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -31,6 +32,11 @@ from src.storage.models import (
     UsShortInterest,
     UsShortVolumeDaily,
 )
+
+
+# 画面から始める保存処理を同時に1つだけにするロック。
+# app/streamlit_app.py は再実行のたびに作り直されるため、共有される側のここに置く。
+save_job_lock = threading.Lock()
 
 
 # ------------------------------------------------------------------
@@ -886,6 +892,16 @@ def get_ai_report(date: str) -> Optional[AiReport]:
         return session.execute(
             select(AiReport).where(AiReport.date == date)
         ).scalar_one_or_none()
+
+
+def get_ai_report_versions() -> list[tuple[str, Optional[datetime]]]:
+    """保存済みAIレポートの（日付, 生成日時）を新しい順で返す。同じ日付の再生成も見分けられる。"""
+    engine = get_db_engine()
+    with Session(engine) as session:
+        rows = session.execute(
+            select(AiReport.date, AiReport.generated_at).order_by(desc(AiReport.date))
+        ).all()
+    return [(row.date, row.generated_at) for row in rows]
 
 
 def get_ai_report_dates() -> list[str]:

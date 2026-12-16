@@ -98,7 +98,7 @@ def _stub_theme_and_report(monkeypatch, house="保存済みの相場観"):
 
 
 def _house_editor(app):
-    return next(x for x in app.text_area if x.key.startswith("house_view_editor_"))
+    return app.text_area(key="house_view_editor")
 
 
 def test_drafts_survive_switching_pages(calls, monkeypatch):
@@ -129,6 +129,48 @@ def test_house_view_editor_follows_a_newly_saved_value(calls, monkeypatch):
     assert _house_editor(_ok(app.run())).value == "別の端末で更新した相場観"
 
 
+def test_house_view_editor_does_not_revive_an_old_draft(calls, monkeypatch):
+    """A → B と保存したあと A に戻して保存しても、書きかけだった B を出さない。"""
+    view = _stub_theme_and_report(monkeypatch, house="A")
+    app = _run("AIレポート")
+    for text in ("B", "A"):
+        _house_editor(app).input(text)
+        _ok(app.run())
+        view.content = text  # 保存された（AppTest は保存ボタン後の st.rerun を終えられない）
+        assert _house_editor(_ok(app.run())).value == text
+
+
+def test_breadth_market_survives_switching_pages(calls, monkeypatch):
+    frame = [pd.DataFrame({"market_scope": ["PRIME", "STANDARD"], "scope_label": ["PRIME", "STANDARD"]})]
+    monkeypatch.setattr(app_module, "DEFAULT_BREADTH_SCOPE", "STANDARD")  # 既定が先頭でなくても警告を出さない
+    monkeypatch.setattr(app_module, "_render_pressure_monitor", lambda *_: app_module._select_breadth_scope(frame[0]))
+    monkeypatch.setattr(app_module, "_render_calendar_tab", lambda *_: None)
+    app = _run("⚖️ 需給モニター")
+    assert app.selectbox(key="pressure_breadth_scope").value == "STANDARD"
+    _ok(app.selectbox(key="pressure_breadth_scope").set_value("PRIME").run())
+    _go(_go(app, "📅 カレンダー"), "⚖️ 需給モニター")
+    assert app.selectbox(key="pressure_breadth_scope").value == "PRIME"
+    _go(app, "📅 カレンダー")
+    frame[0] = frame[0].iloc[1:]  # 選んでいた市場が無い日は既定に戻す
+    assert _go(app, "⚖️ 需給モニター").selectbox(key="pressure_breadth_scope").value == "STANDARD"
+
+
+def test_second_job_does_not_start_while_one_is_running(calls, monkeypatch):
+    _stub_theme_and_report(monkeypatch)
+    monkeypatch.setattr(app_module, "GeminiReportGenerator", lambda: calls.append("generate"))
+    app = _run("AIレポート")
+    with app_module._exclusive_job():
+        _ok(next(b for b in app.button if b.label == "Gemini AIレポートを生成").click().run())
+    assert any("実行中" in w.value for w in app.warning) and "generate" not in calls
+    assert not app_module.save_job_lock.locked()
+
+
+def test_job_lock_is_released_after_a_failure():
+    with pytest.raises(RuntimeError), app_module._exclusive_job():
+        raise RuntimeError
+    assert not app_module.save_job_lock.locked()
+
+
 def test_theme_judgement_gets_the_signal_history(calls, monkeypatch):
     _stub_theme_and_report(monkeypatch)
     bundle = SimpleNamespace(combined_news_text="", fetched_news=[], to_prompt_block=lambda: "")
@@ -142,9 +184,12 @@ def test_theme_judgement_gets_the_signal_history(calls, monkeypatch):
     assert calls[-2:] == ["_attach_flow_signal_history", "build"]
 
 
+_VERSIONS = [("2026-12-15", "19:00"), ("2026-12-14", "19:00")]
+
+
 def _stub_history(monkeypatch, build):
     monkeypatch.setattr(app_module, "get_saved_short_ratio_dates", lambda: [_DAY])
-    monkeypatch.setattr(app_module, "get_ai_report_dates", lambda: ["2026-12-15", "2026-12-14"])
+    monkeypatch.setattr(app_module, "get_ai_report_versions", lambda: list(_VERSIONS))
     monkeypatch.setattr(app_module, "get_ai_report", lambda day: SimpleNamespace(report_markdown=f"本文 {day}"))
     monkeypatch.setattr(app_module, "_build_report_quality_history_rows", build)
 
@@ -163,15 +208,39 @@ def test_quality_history_is_calculated_only_on_request(calls, monkeypatch):
     _go(_go(app, "📅 カレンダー"), "履歴")
     assert len(built) == 1 and app.metric[0].value == "良好"
 
-    monkeypatch.setattr(app_module, "get_ai_report_dates", lambda: ["2026-12-16", "2026-12-15", "2026-12-14"])
-    assert any("増減" in w.value for w in _ok(app.run()).warning)
+    _ok(app.button(key="load_quality_history").click().run())
+    _ok(app.button(key="load_quality_history").click().run())
+    assert len(built) == 3  # 続けて押しても毎回計算し直す
+
+
+@pytest.mark.parametrize("versions", [
+    [("2026-12-16", "19:00"), *_VERSIONS],              # 追加
+    [("2026-12-15", "20:30"), ("2026-12-14", "19:00")],  # 同じ日付の再生成
+])
+def test_quality_history_tells_when_reports_changed(calls, monkeypatch, versions):
+    _stub_history(monkeypatch, lambda dates: [{"date": d, "status": "良好", "score_pct": 90.0} for d in dates])
+    app = _run("履歴")
+    _ok(app.button(key="load_quality_history").click().run())
+    assert not app.warning
+    monkeypatch.setattr(app_module, "get_ai_report_versions", lambda: versions)
+    assert any("再生成" in w.value for w in _ok(app.run()).warning)
+
+
+def test_quality_history_names_reports_it_could_not_score(calls, monkeypatch):
+    _stub_history(monkeypatch, lambda dates: [{"date": "2026-12-14", "status": "良好", "score_pct": 90.0}])
+    app = _run("履歴")
+    _ok(app.button(key="load_quality_history").click().run())
+    assert any("2026-12-15" in w.value for w in app.warning)
 
 
 def test_failed_quality_history_is_not_kept(calls, monkeypatch):
+    """前回の成功結果が残っていても、更新に失敗したら出し続けない。"""
     def fail(_):
         raise RuntimeError("DB down")
 
-    _stub_history(monkeypatch, fail)
+    _stub_history(monkeypatch, lambda dates: [{"date": d, "status": "良好", "score_pct": 90.0} for d in dates])
     app = _run("履歴")
+    _ok(app.button(key="load_quality_history").click().run())
+    monkeypatch.setattr(app_module, "_build_report_quality_history_rows", fail)
     app.button(key="load_quality_history").click().run()
     assert app.exception and app_module._QUALITY_HISTORY_KEY not in app.session_state

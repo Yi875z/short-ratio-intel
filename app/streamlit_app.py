@@ -630,16 +630,16 @@ def _render_market_data_tab() -> None:
         cols = st.columns(min(len(cat_quotes), 4))
         for i, q in enumerate(cat_quotes):
             with cols[i % len(cols)]:
-                # 前日比が無いときに "—" を渡すと上向きの矢印が付くため、文字で示す
-                has_change = q.change is not None
-                delta = q.change_text if has_change else ("前日比は未取得" if q.ok else None)
+                # delta に注記を渡すと上向きの矢印が付くため、カードの下に出す
+                has_change = pd.notna(q.change) and pd.notna(q.change_pct)
                 label = f"{q.label}　🕒{_short_as_of(q.as_of)}" if q.as_of else q.label
                 st.metric(
                     label=label,
                     value=q.value_text,
-                    delta=delta,
-                    delta_color="normal" if has_change else "off",
+                    delta=q.change_text if has_change else None,
                 )
+                if q.ok and not has_change:
+                    st.caption("前日比は未取得")
 
     st.caption(
         "出所: Yahoo Finance（TOPIXは J-Quants の保存値、日経VIは stock-marketdata.com、"

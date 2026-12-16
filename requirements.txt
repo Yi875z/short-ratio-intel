@@ -9,6 +9,7 @@ loguru==0.7.2
 # Data
 pandas==2.2.0
 numpy==1.26.4
+pyarrow==25.0.1  # streamlit の表描画が使う。26.0.0 以降は NumPy 2.0 以上が必須で、上の numpy 1.26.4 では ImportError になる
 
 # Database
 sqlalchemy==2.0.27

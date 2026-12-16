@@ -123,7 +123,8 @@
   - 指数・市場データ（2026-12-16 切り替え。nikkei225jp.com の日次JSONは 404、robots.txt も `/_data/` を禁止）:
     日経平均・米国指数・為替・金利・商品・CME日経先物は Yahoo chart API、日経平均の欠けた終値は
     stock-marketdata.com（直近30営業日）、TOPIXの終値は DB の `market_breadth_daily.topix_close`（J-Quants由来）。
-    取引中の値を終値として扱わない・前日比は1つ前の足とだけ比べる・欠損は埋めない。
+    取引中の値を終値として扱わない・前日比は1つ前の営業日とだけ比べる（休場日は
+    `src/macro_context/exchange_calendar.py` で計算）・欠損は埋めない。
     日経225先物(大取)は取得元なし。先物の出来高が極端に少ない足は限月切り替え期の不完全データなので使わない
     **TOPIXの四本値は無料・認証不要の範囲には存在しない**（Yahooは `^TPX`/`^TOPX`/`998405.T` すべて空、
     stock-marketdata.com は終値のみ）。連動ETFで代用すると縦軸がETF価格になるため使わない。

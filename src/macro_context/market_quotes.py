@@ -58,6 +58,23 @@ _QUOTE_LOOKBACK_DAYS = 20
 # 米金利は毎日 13:59（終了は 14:00）で止まる。他の銘柄は終了時刻以降の更新を必ず待つ。
 _CLOSE_TOLERANCE_SECONDS = {"^TNX": 5 * 60, "^TYX": 5 * 60}
 
+# 通常日の取引時間の長さ（秒。2026-12-16 の Yahoo の実測）。過ぎた日の終了時刻を求めるのに使う。
+# 応答にある取引時間は次の取引日のもので、その日が短縮取引だと前の日の終了を早く見誤る。
+# 載っていない銘柄（為替）は24時間とみなし、終値とは呼ばない。
+_STOCK_SESSION_SECONDS = 6.5 * 3600
+_NORMAL_SESSION_SECONDS = {
+    _NIKKEI_YAHOO_SYMBOL: _STOCK_SESSION_SECONDS,
+    "^GSPC": _STOCK_SESSION_SECONDS,
+    "^DJI": _STOCK_SESSION_SECONDS,
+    "^NDX": _STOCK_SESSION_SECONDS,
+    "^SOX": _STOCK_SESSION_SECONDS,
+    _VIX_SYMBOL: 13.25 * 3600,
+    "^TNX": 6 * 3600 + 40 * 60,
+    "^TYX": 6 * 3600 + 40 * 60,
+}
+# 日足の終値と最終取引値（meta）の差がこれを超えたら、日足がまだ更新されていないとみなす。
+_BAR_PRICE_MAX_GAP_RATIO = 0.0005
+
 # Yahoo の先物は限月の切り替え時期に、出来高1・四本値が同値の不完全な日足を返す
 # （2026-12-11〜15 の NIY=F。前日比が +1,695 と出たが、実際は約 +700）。これ未満は値なしとみなす。
 _FUTURES_MIN_VOLUME = 100
@@ -165,11 +182,17 @@ def _parse_yahoo_series(payload: dict, symbol: str, now: float | None = None) ->
     else:
         now = _now_epoch() if now is None else now
         if last_ts < start:
-            # 期間は次の取引日に進んでいる。同じ長さの取引として、最後の足の終了時刻を求める
+            # 期間は次の取引日に進んでいる。最後の足の終了時刻は、通常日の長さから求める
             # （短縮取引の日は確定と言えず時刻表示になるが、未確定値を終値と呼ぶよりよい）
-            end = last_ts + (end - start)
+            end = last_ts + _NORMAL_SESSION_SECONDS.get(symbol, 24 * 3600)
         # 配信が遅れるため、終了時刻を過ぎただけでは確定とみなさない
         in_session = now < end or market_time < end - _CLOSE_TOLERANCE_SECONDS.get(symbol, 0)
+    if bars[-1][0] == market_date and price is not None:
+        # 時刻と値は必ず同じ組で使う。日足が最終取引値に追いついていなければ終値ではない
+        if abs(bars[-1][1] - price) > price * _BAR_PRICE_MAX_GAP_RATIO:
+            in_session = True
+        if in_session:
+            bars[-1] = (market_date, float(price))
     return _YahooSeries(with_expected_sessions(bars, _calendar_of(symbol)), market_time, in_session)
 
 
@@ -241,7 +264,7 @@ def _parse_smd_nikkei(html: str) -> dict[str, float]:
     return {day: close for day, close in closes.items() if close}
 
 
-def _drop_unsettled(closes: dict[str, float], now: _dt.datetime) -> dict[str, float]:
+def _drop_unsettled(closes: dict[str, float | None], now: _dt.datetime) -> dict[str, float | None]:
     """確定した営業日の値だけを残す。この表には時刻が無く、当日の値が終値か分からない。"""
     last = now.date() if now.hour >= _SMD_SETTLED_HOUR else now.date() - _dt.timedelta(days=1)
     return {
@@ -301,8 +324,13 @@ def _fetch_nikkei_series(from_date: _dt.date) -> _YahooSeries | None:
         return _YahooSeries(bars, 0, False) if bars else None
     if not series.in_session:
         return _YahooSeries(_fill_nikkei_gaps(series.bars, smd), series.market_time, False)
-    # 取引中の値は終値との照合・補完の対象にしない
     live = series.bars[-1]
+    if live[0] in smd:
+        # 取引は終わっているのに Yahoo が追いついていない。その日の終値を欠損として補う
+        filled = _fill_nikkei_gaps(series.bars[:-1] + [(live[0], None)], smd)
+        if dict(filled)[live[0]] is not None:
+            return _YahooSeries(filled, series.market_time, False)
+    # 取引中の値は終値との照合・補完の対象にしない
     closed = {d: v for d, v in smd.items() if d < live[0]}
     bars = _fill_nikkei_gaps(series.bars[:-1], closed) + [live]
     return _YahooSeries(with_expected_sessions(bars, "tokyo"), series.market_time, True)
@@ -390,21 +418,10 @@ def _fetch_nikkei_vi_quote() -> Quote:
         rows = _parse_smd_table(html, ["日付", "日経VI", "前日比", "前日比％"])
         if not rows:
             return Quote(label, "NKVI", category, unit, error="表を読み取れません")
-        as_of = max(rows)
-        value = _parse_smd_number(rows[as_of][1])
-        if value is None:
-            return Quote(label, "NKVI", category, unit, error=f"{as_of} の値が未取得")
-        return Quote(
-            label=label,
-            ticker="NKVI",
-            category=category,
-            unit=unit,
-            value=value,
-            change=_parse_smd_number(rows[as_of][2]),
-            change_pct=_parse_smd_number(rows[as_of][3]),
-            ok=True,
-            as_of=as_of,
-        )
+        closes = {day: _parse_smd_number(cells[1]) for day, cells in rows.items()}
+        bars = sorted(_drop_unsettled(closes, _dt.datetime.now(_JST)).items())
+        series = _YahooSeries(with_expected_sessions(bars, "tokyo"), 0, False)
+        return _quote_from_series((label, "NKVI", category, unit), series)
     except Exception as exc:
         logger.warning(f"日経VI を取得できません: {exc}")
         return Quote(label, "NKVI", category, unit, error=type(exc).__name__)

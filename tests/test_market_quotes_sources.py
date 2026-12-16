@@ -49,7 +49,7 @@ def test_in_session_detection(market, now, live):
 
 def test_only_treasury_yields_may_stop_before_the_end():
     """米金利は終了1分前の時刻で配信が終わる。同じ時刻でも他の銘柄は終値と言わない。"""
-    payload = _payload(_BARS, "2026-12-16 15:29", 4.84)
+    payload = _payload(_BARS, "2026-12-16 15:29", 58100.0)
     now = _ts("2026-12-16 17:00")
     assert mq._parse_yahoo_series(payload, "^TNX", now=now).in_session is False
     assert mq._parse_yahoo_series(payload, "^GSPC", now=now).in_session is True
@@ -68,6 +68,34 @@ def test_stalled_feed_is_not_a_close_on_the_next_morning(market, live):
     payload = _payload(_BARS, market, 58100.0, start="2026-12-17 09:00", end="2026-12-17 15:30")
     series = mq._parse_yahoo_series(payload, "^N225", now=_ts("2026-12-17 08:00"))
     assert series.in_session is live
+
+
+def test_short_next_session_does_not_settle_a_stalled_value():
+    """次の取引日が短縮取引（3.5時間）でも、前の日の終了時刻を早めて終値と言わない。"""
+    bars = [("2026-11-24 23:30", 6700.0), ("2026-11-25 23:30", 6800.0)]
+    payload = _payload(bars, "2026-11-26 04:00", 6800.0,  # 14:00 ET で配信停止
+                       start="2026-11-27 23:30", end="2026-11-28 03:00", zone="America/New_York")
+    now = _ts("2026-11-27 22:00")
+    assert mq._parse_yahoo_series(payload, "^GSPC", now=now).in_session is True
+    payload["chart"]["result"][0]["meta"]["regularMarketTime"] = _ts("2026-11-26 06:34")
+    assert mq._parse_yahoo_series(payload, "^GSPC", now=now).in_session is False
+
+
+def test_daily_bar_that_disagrees_with_the_last_price_is_not_a_close():
+    payload = _payload(_BARS, "2026-12-16 15:45", 58500.0)  # 日足は 58,100 のまま
+    series = mq._parse_yahoo_series(payload, "^N225", now=_ts("2026-12-16 16:00"))
+    assert series.in_session is True and series.bars[-1] == ("2026-12-16", 58500.0)
+
+
+def test_stalled_yahoo_day_is_filled_with_the_settled_close(monkeypatch):
+    stalled = mq._YahooSeries([("2026-12-15", 58000.0), ("2026-12-16", 58100.0)], _ts("2026-12-16 15:12"), True)
+    monkeypatch.setattr(mq, "_fetch_yahoo_series", lambda *_: stalled)
+    monkeypatch.setattr(mq, "_fetch_smd_nikkei", lambda: {"2026-12-15": 58000.0, "2026-12-16": 58500.0})
+    series = mq._fetch_nikkei_series(dt.date(2026, 12, 1))
+    assert series.bars[-1] == ("2026-12-16", 58500.0) and not series.in_session
+    # 重なる日が食い違う表は使わず、取引値のまま残す
+    monkeypatch.setattr(mq, "_fetch_smd_nikkei", lambda: {"2026-12-15": 3800.0, "2026-12-16": 3810.0})
+    assert mq._fetch_nikkei_series(dt.date(2026, 12, 1)) == stalled
 
 
 def test_trailing_empty_bars():

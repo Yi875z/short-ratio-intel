@@ -61,6 +61,15 @@ def test_before_open_the_last_bar_is_a_close():
     assert mq._parse_yahoo_series(payload, "^N225", now=_ts("2026-12-15 08:00")).in_session is False
 
 
+@pytest.mark.parametrize("market, live", [
+    ("2026-12-16 15:12", True), ("2026-12-16 15:26", True), ("2026-12-16 15:45", False)])
+def test_stalled_feed_is_not_a_close_on_the_next_morning(market, live):
+    """取引時間の欄が翌日に進んでも、終了時刻まで届かなかった値は終値ではない。"""
+    payload = _payload(_BARS, market, 58100.0, start="2026-12-17 09:00", end="2026-12-17 15:30")
+    series = mq._parse_yahoo_series(payload, "^N225", now=_ts("2026-12-17 08:00"))
+    assert series.in_session is live
+
+
 def test_trailing_empty_bars():
     """未来側の空の足は捨てる。最新日の終値だけ抜けたときは meta の最終値を使う。"""
     bars = [("2026-12-14 09:00", 58683.56), ("2026-12-15 09:00", None)]
@@ -191,6 +200,23 @@ def test_falls_back_to_smd_when_yahoo_is_blocked(monkeypatch):
     assert series.bars[-1] == ("2026-12-15", 58198.21) and not series.in_session
 
 
+def test_filling_beyond_the_last_yahoo_day_keeps_the_gap_visible(monkeypatch):
+    """補完で最終日が延びても、両方に無い 12/15 をまたいだ差を前日比にしない。"""
+    monkeypatch.setattr(mq, "_fetch_yahoo_series", lambda *_: mq._YahooSeries(
+        [("2026-12-11", 57000.0), ("2026-12-14", 58000.0)], 0, False))
+    monkeypatch.setattr(mq, "_fetch_smd_nikkei", lambda: {"2026-12-14": 58000.0, "2026-12-16": 59000.0})
+    quote = mq._quote_from_series(_ITEM, mq._fetch_nikkei_series(dt.date(2026, 12, 1)))
+    assert quote.value == 59000.0 and quote.change is None
+
+
+@pytest.mark.parametrize("now, last", [
+    ("2026-12-16 13:30", "2026-12-15"), ("2026-12-16 15:59", "2026-12-15"), ("2026-12-16 16:00", "2026-12-16")])
+def test_smd_row_of_today_is_used_only_after_the_close(now, last):
+    closes = {"2026-12-13": 1.0, "2026-12-15": 2.0, "2026-12-16": 3.0, "2026-12-17": 4.0}
+    settled = mq._drop_unsettled(closes, dt.datetime.strptime(now, "%Y-%m-%d %H:%M"))
+    assert max(settled) == last and "2026-12-13" not in settled  # 12/13 は日曜
+
+
 # ── 日経平均・TOPIX の時系列とNT倍率 ────────────────────────────
 def test_history_excludes_live_value_and_keeps_gaps(monkeypatch):
     series = mq._YahooSeries(
@@ -229,6 +255,15 @@ def test_a_day_missing_from_both_sources_stays_visible(monkeypatch):
     assert list(out["date"].dt.day) == [11, 14, 15] and out.iloc[1][["nikkei", "topix"]].isna().all()
 
 
+def test_history_shows_missing_days_up_to_the_requested_end(monkeypatch):
+    monkeypatch.setattr(mq, "_fetch_nikkei_series", lambda start: mq._YahooSeries([("2026-12-11", 57000.0)], 0, False))
+    monkeypatch.setattr(mq, "_load_topix_bars", lambda start: [("2026-12-11", 3800.0)])
+    out = mq.fetch_nikkei_topix_close_history("2026-12-01", "2026-12-15")
+    assert list(out["date"].dt.day) == [11, 14, 15] and out["nikkei"].isna().tolist() == [False, True, True]
+    out = mq.fetch_nikkei_topix_close_history("2026-12-01", "2026-12-13")  # 終了日が日曜なら増やさない
+    assert list(out["date"].dt.day) == [11]
+
+
 @pytest.mark.parametrize("rows, value, change", [
     ([("2026-12-14", 3815.36), ("2026-12-15", 3785.84)], 3785.84, "-29.52 (-0.77%)"),
     ([("2026-12-11", 3800.0), ("2026-12-15", 3785.84)], 3785.84, "—"),   # 12/14 の行が無い
@@ -249,5 +284,5 @@ def test_prompt_states_the_time_of_each_value(monkeypatch):
         mq.Quote("S&P500", "^GSPC", "米国株", "pt", 6893.46, -91.12, -1.3, True, "", "2026-12-15"),
         mq._osaka_futures_unavailable(),
     ])
-    assert "12-16 13:39 JST時点・取引中の値" in block and "2026-12-15 終値" in block
+    assert "12-16 13:39 JST時点・終値ではない" in block and "2026-12-15 終値" in block
     assert "未取得（実測扱いせず断定しない）: 日経225先物(大取)" in block

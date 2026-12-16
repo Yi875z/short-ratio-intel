@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from src.macro_context.exchange_calendar import with_expected_sessions
+from src.macro_context.exchange_calendar import is_session, with_expected_sessions
 
 _JST = _dt.timezone(_dt.timedelta(hours=9))
 _HTTP_TIMEOUT_SECONDS = 10
@@ -69,6 +69,8 @@ _NIKKEI_SMD_URL = "https://stock-marketdata.com/nikkei225.html"
 # 重なる日の値がこれ以上食い違えば、別の数値を読んでいるとみなして補完に使わない
 # （0.05%＝約30円。実測の差は29日分すべて0.02円以内）。
 _SMD_MAX_GAP_RATIO = 0.0005
+# 補完元の当日の行は、東証の終了（15:30）から余裕を見てこの時刻（JST）以降だけ終値とみなす。
+_SMD_SETTLED_HOUR = 16
 
 
 @dataclass(frozen=True)
@@ -160,10 +162,12 @@ def _parse_yahoo_series(payload: dict, symbol: str, now: float | None = None) ->
     last_ts = opened[len(bars) - 1].timestamp()
     if start is None or end is None:
         in_session = True  # 判定できないときは確定値と言わない
-    elif last_ts < start:
-        in_session = False  # 次の取引時間の前。最後の足は前の取引日のもの
     else:
         now = _now_epoch() if now is None else now
+        if last_ts < start:
+            # 期間は次の取引日に進んでいる。同じ長さの取引として、最後の足の終了時刻を求める
+            # （短縮取引の日は確定と言えず時刻表示になるが、未確定値を終値と呼ぶよりよい）
+            end = last_ts + (end - start)
         # 配信が遅れるため、終了時刻を過ぎただけでは確定とみなさない
         in_session = now < end or market_time < end - _CLOSE_TOLERANCE_SECONDS.get(symbol, 0)
     return _YahooSeries(with_expected_sessions(bars, _calendar_of(symbol)), market_time, in_session)
@@ -182,7 +186,7 @@ def _futures_series(records, opened, market_local, price) -> _YahooSeries | None
     for t, r in zip(opened, records):
         # 日足は0時ちょうどに始まる。末尾に付く取引中の値の行（時刻が半端）は終値ではない
         day = t.date().isoformat()
-        if (t.hour, t.minute) == (0, 0) and day < trade_date:
+        if (t.hour, t.minute, t.second) == (0, 0, 0) and day < trade_date:
             thin = (r["MarketVolume"] or 0) < _FUTURES_MIN_VOLUME
             bars.append((day, None if thin else r["Close"]))
     bars.append((trade_date, float(price)))
@@ -237,6 +241,15 @@ def _parse_smd_nikkei(html: str) -> dict[str, float]:
     return {day: close for day, close in closes.items() if close}
 
 
+def _drop_unsettled(closes: dict[str, float], now: _dt.datetime) -> dict[str, float]:
+    """確定した営業日の値だけを残す。この表には時刻が無く、当日の値が終値か分からない。"""
+    last = now.date() if now.hour >= _SMD_SETTLED_HOUR else now.date() - _dt.timedelta(days=1)
+    return {
+        day: close for day, close in closes.items()
+        if day <= last.isoformat() and is_session(_dt.date.fromisoformat(day), "tokyo")
+    }
+
+
 def _fetch_smd_nikkei() -> dict[str, float]:
     import urllib.request as request
 
@@ -246,7 +259,7 @@ def _fetch_smd_nikkei() -> dict[str, float]:
         closes = _parse_smd_nikkei(html)
         if not closes:
             logger.warning("stock-marketdata.com の日経平均テーブルを読み取れません")
-        return closes
+        return _drop_unsettled(closes, _dt.datetime.now(_JST))
     except Exception as exc:
         logger.warning(f"stock-marketdata.com の日経平均を取得できません: {exc}")
         return {}
@@ -269,7 +282,8 @@ def _fill_nikkei_gaps(
     for day, close in smd.items():
         if day >= first and merged.get(day) is None:
             merged[day] = close
-    return sorted(merged.items())
+    # 補完で最終日が延びると、その手前の抜けが新たに内側へ入るため、並びを揃え直す
+    return with_expected_sessions(sorted(merged.items()), "tokyo")
 
 
 def _fetch_nikkei_series(from_date: _dt.date) -> _YahooSeries | None:
@@ -290,9 +304,8 @@ def _fetch_nikkei_series(from_date: _dt.date) -> _YahooSeries | None:
     # 取引中の値は終値との照合・補完の対象にしない
     live = series.bars[-1]
     closed = {d: v for d, v in smd.items() if d < live[0]}
-    return _YahooSeries(
-        _fill_nikkei_gaps(series.bars[:-1], closed) + [live], series.market_time, True
-    )
+    bars = _fill_nikkei_gaps(series.bars[:-1], closed) + [live]
+    return _YahooSeries(with_expected_sessions(bars, "tokyo"), series.market_time, True)
 
 
 def _quote_from_series(item, series: _YahooSeries | None) -> Quote:
@@ -497,9 +510,18 @@ def fetch_nikkei_topix_close_history(from_date=None, to_date=None):
     if df is None:
         return None
     out = df[["date", "nikkei", "topix"]]
-    if to_date is not None:
-        out = out[out["date"] <= pd.to_datetime(to_date)]
-    return out.copy() if not out.empty else None
+    if to_date is None:
+        return out.copy()
+    end = pd.to_datetime(to_date)
+    out = out[out["date"] <= end]
+    if out.empty:
+        return None
+    # 終了日まで届いていなければ、その間の営業日も欠損の行として見せる
+    last = out["date"].iloc[-1]
+    later = with_expected_sessions([(str(d.date()), None) for d in (last, end)], "tokyo")[1:]
+    missing = [pd.Timestamp(d) for d, _ in later if is_session(_dt.date.fromisoformat(d), "tokyo")]
+    days = out["date"].tolist() + [d for d in missing if d > last]
+    return out.set_index("date").reindex(days).rename_axis("date").reset_index()
 
 
 # 日経平均の日足OHLC。Yahoo チャートAPI の `^N225` は open/high/low/close が揃う。
@@ -561,10 +583,10 @@ def _latest_nt_ratio() -> tuple[float, str] | None:
 
 
 def _as_of_text(as_of: str) -> str:
-    """'2026-12-15' は終値、'12-16 13:44' は取引中の値。"""
+    """'2026-12-15' は終値、'12-16 13:44' は取引中など、終値と確認できていない値。"""
     if not as_of:
         return "時点不明"
-    return f"{as_of} JST時点・取引中の値" if " " in as_of else f"{as_of} 終値"
+    return f"{as_of} JST時点・終値ではない" if " " in as_of else f"{as_of} 終値"
 
 
 def build_market_quotes_prompt_block(quotes=None) -> str:
@@ -600,5 +622,6 @@ def build_market_quotes_prompt_block(quotes=None) -> str:
     if missing:
         names = "、".join(q.label for q in missing)
         lines.append(f"  ※未取得（実測扱いせず断定しない）: {names}")
+    lines.append("  先物の前日比は、限月交代の時期にはその価格差を含むことがある。")
     lines.append("  注意: 上記は実測値として解釈してよい。これ以外の指標は実測扱いしない。")
     return "\n".join(lines)

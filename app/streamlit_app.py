@@ -590,7 +590,7 @@ def _render_market_data_tab() -> None:
     st.subheader("🌐 主要金融市場データ")
     st.caption(
         "AIレポート生成前にボタンで最新気配を確認できます。"
-        "取得した実測値はAIレポートにも自動で注入されます（5分キャッシュ）。"
+        "画面は5分キャッシュで、AIレポートの生成時には取得し直すため、値が少し変わることがあります。"
     )
 
     if st.button("市場データを取得", type="primary", use_container_width=True):
@@ -600,7 +600,7 @@ def _render_market_data_tab() -> None:
     with st.spinner("市場データを取得中..."):
         fetched_at, quotes = _cached_market_quotes()
 
-    st.caption(f"🕒 取得時刻: {fetched_at}（JST）／取引時間中のものは遅延つきの取引中の値")
+    st.caption(f"🕒 取得時刻: {fetched_at}（JST）／時刻つきの値は遅延した取引値で、終値ではありません")
 
     ok_quotes = [q for q in quotes if q.ok]
     if not ok_quotes:
@@ -644,7 +644,7 @@ def _render_market_data_tab() -> None:
     st.caption(
         "出所: Yahoo Finance（TOPIXは J-Quants の保存値、日経VIは stock-marketdata.com、"
         "日経平均の欠けた終値も stock-marketdata.com で補完）。各カードの🕒はそのデータ時点"
-        "（時刻=日本時間の取引中の値、日付=現地営業日の終値）。前日比は1つ前の日足の終値比。"
+        "（時刻=日本時間の取引値、日付=現地営業日の終値）。前日比は1つ前の営業日の終値比。先物は限月交代の時期にその価格差を含むことがあります。"
         "日経225先物(大取)は配信停止により取得元がありません。"
     )
 

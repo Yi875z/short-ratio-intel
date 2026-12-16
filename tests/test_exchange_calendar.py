@@ -27,6 +27,7 @@ def test_us_holiday_rows_are_not_a_previous_close():
     """VIX は感謝祭にも行を返すが、通常取引の終値ではない。"""
     bars = [("2026-11-25", 28.29), ("2026-11-26", 26.8), ("2026-11-27", 23.81)]
     assert with_expected_sessions(bars, "us") == [bars[0], bars[2]]
+    assert with_expected_sessions(bars[1:], "us") == [bars[2]]  # 先頭にあっても比べない
 
 
 def test_unexpected_tokyo_row_is_kept():

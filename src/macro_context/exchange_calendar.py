@@ -54,7 +54,10 @@ def _us_holidays(year: int) -> frozenset:
 _HOLIDAYS = {"tokyo": _tokyo_holidays, "us": _us_holidays, "fx": lambda year: frozenset()}
 
 
-def _is_session(day: date, market: str) -> bool:
+def is_session(day: date, market: str) -> bool:
+    """取引がある日か。計算の対象にしない年は、平日なら取引ありとみなす。"""
+    if day.year < _FIRST_SUPPORTED_YEAR:
+        return day.weekday() < 5
     return day.weekday() < 5 and day not in _HOLIDAYS[market](day.year)
 
 
@@ -64,8 +67,10 @@ def with_expected_sessions(
     """古い順の (日付, 値) を営業日の並びに揃える。
 
     抜けている営業日は値 None の行として足す。米国では、VIX や先物が休場日にも返す行を外す
-    （通常取引の終値ではなく、前日比の相手にならない）。両端の行はそのまま残す。
+    （通常取引の終値ではなく、前日比の相手にならない）。最後の行だけは、最新の値なので残す。
     """
+    if market == "us":
+        bars = [b for b in bars[:-1] if is_session(date.fromisoformat(b[0]), market)] + bars[-1:]
     if len(bars) < 2:
         return bars
     known = dict(bars)
@@ -73,10 +78,8 @@ def with_expected_sessions(
     day, last = date.fromisoformat(bars[0][0]) + timedelta(days=1), date.fromisoformat(bars[-1][0])
     while day < last:
         iso = day.isoformat()
-        supported = day.year >= _FIRST_SUPPORTED_YEAR
-        if supported and _is_session(day, market):
+        expected = day.year >= _FIRST_SUPPORTED_YEAR and is_session(day, market)
+        if expected or iso in known:
             out.append((iso, known.get(iso)))
-        elif iso in known and not (supported and market == "us"):
-            out.append((iso, known[iso]))
         day += timedelta(days=1)
     return out + [bars[-1]]

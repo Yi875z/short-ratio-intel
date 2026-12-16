@@ -42,17 +42,40 @@ def _trace_types(fig):
     return [type(trace).__name__ for trace in fig.data]
 
 
-class _StubPriceClient:
-    """UsPriceClient の差し替え。要求されたティッカーを記録する。"""
+def _stub_yahoo(monkeypatch, bars, market="2026-08-21 15:45"):
+    """UsPriceClient を差し替える。bars: [(日付, 始値, 高値, 安値, 終値)]"""
+    def ts(text):
+        return int(pd.Timestamp(text, tz="Asia/Tokyo").timestamp())
 
-    last_ticker = None
+    keys = ("open", "high", "low", "close")
+    payload = {"chart": {"result": [{
+        "meta": {
+            "gmtoffset": 32400, "exchangeTimezoneName": "Asia/Tokyo",
+            "regularMarketTime": ts(market), "regularMarketPrice": 66016.36,
+            "currentTradingPeriod": {"regular": {
+                "start": ts("2026-08-21 09:00"), "end": ts("2026-08-21 15:30")}},
+        },
+        "timestamp": [ts(f"{bar[0]} 09:00") for bar in bars],
+        "indicators": {"quote": [{key: [bar[i + 1] for bar in bars] for i, key in enumerate(keys)}]},
+    }]}} if bars else None
+    requested = []
 
-    def __init__(self, records):
-        self._records = records
+    class Client:
+        def __init__(self, **_):
+            pass
 
-    def get_daily_ohlcv(self, ticker, from_date, to_date):
-        _StubPriceClient.last_ticker = ticker
-        return self._records
+        def get_chart_payload(self, ticker, from_date, to_date):
+            requested.append(ticker)
+            return payload
+
+    monkeypatch.setattr(us_price_client, "UsPriceClient", Client)
+    return requested
+
+
+_OHLC_BARS = [
+    ("2026-08-20", 65300.0, 66300.0, 65200.0, 66216.79),
+    ("2026-08-21", 66200.0, 66400.0, 65900.0, 66016.36),
+]
 
 
 # ──────────────────────────────────────────────────────────────
@@ -87,34 +110,33 @@ def test_close_history_returns_none_when_source_fails(monkeypatch):
 # 日経平均の四本値（Yahoo ^N225。既存 UsPriceClient を再利用する）
 # ──────────────────────────────────────────────────────────────
 def test_ohlc_history_converts_records_and_uses_n225(monkeypatch):
-    records = [
-        {"Date": "2026-08-20", "Open": 65300.0, "High": 66300.0, "Low": 65200.0, "Close": 66216.79},
-        {"Date": "2026-08-21", "Open": 66200.0, "High": 66400.0, "Low": 65900.0, "Close": 66016.36},
-    ]
-    monkeypatch.setattr(us_price_client, "UsPriceClient", lambda: _StubPriceClient(records))
+    requested = _stub_yahoo(monkeypatch, _OHLC_BARS)
 
     out = mq.fetch_nikkei_ohlc_history("2026-08-20", "2026-08-21")
 
     assert list(out.columns) == ["date", "open", "high", "low", "close"]
     assert len(out) == 2
-    assert _StubPriceClient.last_ticker == "^N225"
+    assert requested == ["^N225"]
+
+
+def test_ohlc_history_excludes_the_unfinished_bar(monkeypatch):
+    """取引中の足は終値の時系列に入らないので、ロウソク足にも入れない。"""
+    _stub_yahoo(monkeypatch, _OHLC_BARS, market="2026-08-21 13:30")
+
+    out = mq.fetch_nikkei_ohlc_history("2026-08-20", "2026-08-21")
+
+    assert list(out["date"]) == [pd.Timestamp("2026-08-20")]
 
 
 def test_ohlc_history_drops_incomplete_bars(monkeypatch):
     """休場・未確定の足は四本値が None で来る。欠けた足でロウソクを描かせない。"""
-    records = [
-        {"Date": "2026-08-20", "Open": 65300.0, "High": 66300.0, "Low": 65200.0, "Close": 66216.79},
-        {"Date": "2026-08-21", "Open": None, "High": None, "Low": None, "Close": None},
-    ]
-    monkeypatch.setattr(us_price_client, "UsPriceClient", lambda: _StubPriceClient(records))
+    _stub_yahoo(monkeypatch, [_OHLC_BARS[0], ("2026-08-21", None, None, None, None)])
 
-    out = mq.fetch_nikkei_ohlc_history("2026-08-20", "2026-08-21")
-
-    assert len(out) == 1
+    assert len(mq.fetch_nikkei_ohlc_history("2026-08-20", "2026-08-21")) == 1
 
 
 def test_ohlc_history_returns_none_when_empty(monkeypatch):
-    monkeypatch.setattr(us_price_client, "UsPriceClient", lambda: _StubPriceClient([]))
+    _stub_yahoo(monkeypatch, [])
 
     assert mq.fetch_nikkei_ohlc_history("2026-08-20", "2026-08-21") is None
 
@@ -207,13 +229,15 @@ def test_clip_to_window_keeps_only_the_display_range():
 
 
 def test_nikkei_figure_overlays_selected_emas_on_candles():
-    ohlc = add_ema_columns(_ohlc_frame(), "close", (20, 60))
+    close = add_ema_columns(_close_frame(), "nikkei", (20, 60))
 
-    fig = build_nikkei_figure(_close_frame(), ohlc, "ロウソク足", ema_periods=(20, 60))
+    fig = build_nikkei_figure(close, _ohlc_frame(), "ロウソク足", ema_periods=(20, 60))
 
     assert _trace_types(fig) == ["Candlestick", "Scatter", "Scatter"]
     assert [t.name for t in fig.data[1:]] == ["EMA20", "EMA60"]
     assert fig.layout.showlegend is True
+    # 四本値が無い日も終値から引く（足の有る日だけをつなぐと別の線になる）
+    assert len(fig.data[1].x) == len(_close_frame())
 
 
 def test_nikkei_figure_overlays_emas_on_the_line_too():

@@ -441,11 +441,11 @@ def build_nikkei_figure(
     """日経平均のチャート。
 
     ロウソク足は四本値が揃っているときだけ描き、取得できなければラインへ落とす
-    （欠けた足を描いて嘘のチャートにしないため）。EMAは実際に描画した系列から引く。
+    （欠けた足を描いて嘘のチャートにしないため）。EMAは常に終値の系列から引く
+    （四本値だけ欠けた日をまたいで線を直結しないため）。
     """
     fig = go.Figure()
     use_candle = style == _CANDLE_STYLE and ohlc_df is not None and not ohlc_df.empty
-    source = None
 
     if use_candle:
         fig.add_trace(go.Candlestick(
@@ -457,22 +457,20 @@ def build_nikkei_figure(
             name="日経平均",
         ))
         fig.update_layout(xaxis_rangeslider_visible=False)
-        source = ohlc_df
     elif close_df is not None and not close_df.empty:
         fig.add_trace(go.Scatter(
             x=close_df["date"], y=close_df["nikkei"], mode="lines", name="日経平均",
         ))
-        source = close_df
 
     drawn_ema = []
-    if source is not None:
+    if close_df is not None and not close_df.empty:
         for period in ema_periods:
             column = f"ema{period}"
-            if column not in source.columns:
+            if column not in close_df.columns:
                 continue
             fig.add_trace(go.Scatter(
-                x=source["date"],
-                y=source[column],
+                x=close_df["date"],
+                y=close_df[column],
                 mode="lines",
                 name=f"EMA{period}",
                 line=dict(width=1.4, color=_EMA_COLORS.get(period)),
@@ -553,12 +551,7 @@ def _render_index_charts(date_min, date_max, key_prefix: str) -> None:
     # EMAは欠損を補完済みの終値から計算し、ロウソク足でも同じ線を重ねる
     ema_full = add_ema_columns(close_full, "nikkei", ema_periods)
     close_df = clip_to_window(ema_full, from_iso, to_iso)
-    ohlc_df = None
-    if ohlc_full is not None:
-        ema_columns = ["date", *(f"ema{p}" for p in ema_periods)]
-        ohlc_df = clip_to_window(
-            ohlc_full.merge(ema_full[ema_columns], on="date", how="left"), from_iso, to_iso
-        )
+    ohlc_df = clip_to_window(ohlc_full, from_iso, to_iso)
 
     date_range = (from_iso, to_iso)
     st.plotly_chart(
@@ -593,7 +586,7 @@ def _short_as_of(as_of: str) -> str:
 
 
 def _render_market_data_tab() -> None:
-    """日経/TOPIX/ナスダック先物・ドル円・主要海外指標のライブ気配を表示する。"""
+    """日経平均・TOPIX・日経先物・ドル円・主要海外指標の気配を表示する。"""
     st.subheader("🌐 主要金融市場データ")
     st.caption(
         "AIレポート生成前にボタンで最新気配を確認できます。"

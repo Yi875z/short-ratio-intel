@@ -11,7 +11,7 @@ robots.txt も /_data/ の自動取得を禁止しているため、新しいURL
 守ること:
   - 取得できなかった値を 0 や前日の値で埋めない
   - 取引中の値を終値として扱わない（時系列には入れず、気配には時刻を付ける）
-  - 前日比は「系列の1つ前の足」とだけ比べる。1つ前が欠けていれば前日比も未取得にする
+  - 前日比は「1つ前の営業日」とだけ比べる。その日の値が無ければ前日比も未取得にする
 
 AIレポートには `build_market_quotes_prompt_block()` 経由で「実測ブロック」として注入する。
 """
@@ -23,9 +23,10 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+from src.macro_context.exchange_calendar import with_expected_sessions
 
 _JST = _dt.timezone(_dt.timedelta(hours=9))
-_HTTP_TIMEOUT_SECONDS = 15
+_HTTP_TIMEOUT_SECONDS = 10
 
 _NIKKEI_YAHOO_SYMBOL = "^N225"
 _VIX_SYMBOL = "^VIX"
@@ -53,8 +54,9 @@ _NT_PERIOD_DAYS = {"1mo": 31, "3mo": 93, "6mo": 186, "1y": 372, "2y": 744}
 # 気配に使う日足の長さ。年末年始の連休を挟んでも2本以上残るようにする。
 _QUOTE_LOOKBACK_DAYS = 20
 
-# 取引終了の何分前の値までを「確定した終値」とみなすか（米金利は終了1分前の時刻で止まる）。
-_CLOSE_TOLERANCE_SECONDS = 5 * 60
+# 終了時刻より前で配信が終わる銘柄だけ、何秒前までを「確定した終値」とみなすか。
+# 米金利は毎日 13:59（終了は 14:00）で止まる。他の銘柄は終了時刻以降の更新を必ず待つ。
+_CLOSE_TOLERANCE_SECONDS = {"^TNX": 5 * 60, "^TYX": 5 * 60}
 
 # Yahoo の先物は限月の切り替え時期に、出来高1・四本値が同値の不完全な日足を返す
 # （2026-12-11〜15 の NIY=F。前日比が +1,695 と出たが、実際は約 +700）。これ未満は値なしとみなす。
@@ -64,8 +66,9 @@ _FUTURES_MIN_VOLUME = 100
 _NIKKEI_VI_URL = "https://stock-marketdata.com/vi.html"
 # 日経平均・TOPIX・JPX400 の日次テーブル（直近30営業日）。
 _NIKKEI_SMD_URL = "https://stock-marketdata.com/nikkei225.html"
-# 重なる日の値がこれ以上食い違えば、表の形が変わったとみなして補完に使わない。
-_SMD_MAX_GAP_RATIO = 0.005
+# 重なる日の値がこれ以上食い違えば、別の数値を読んでいるとみなして補完に使わない
+# （0.05%＝約30円。実測の差は29日分すべて0.02円以内）。
+_SMD_MAX_GAP_RATIO = 0.0005
 
 
 @dataclass(frozen=True)
@@ -110,8 +113,16 @@ def _now_epoch() -> float:
     return _dt.datetime.now(_dt.timezone.utc).timestamp()
 
 
+def _calendar_of(symbol: str) -> str:
+    if symbol in (_NIKKEI_YAHOO_SYMBOL, _TOPIX_TICKER):
+        return "tokyo"
+    return "fx" if symbol.endswith("=X") else "us"
+
+
 def _parse_yahoo_series(payload: dict, symbol: str, now: float | None = None) -> _YahooSeries | None:
     """chart API のJSONを、最後の足が確定済みかどうかの判定つきで読む。"""
+    from zoneinfo import ZoneInfo
+
     from src.data_fetcher.us_price_client import parse_chart_payload
 
     records = parse_chart_payload(payload, symbol)
@@ -123,15 +134,18 @@ def _parse_yahoo_series(payload: dict, symbol: str, now: float | None = None) ->
     price = meta.get("regularMarketPrice")
     if not market_time:
         return None
-    offset = int(meta.get("gmtoffset") or 0)
-    market_date = _dt.datetime.fromtimestamp(
-        market_time + offset, tz=_dt.timezone.utc
-    ).date().isoformat()
+    # meta.gmtoffset は「今」の時差なので、夏時間の足に使うと0時始まりの先物・為替が1日ずれる
+    zone = ZoneInfo(meta["exchangeTimezoneName"])
+    opened = [
+        _dt.datetime.fromtimestamp(ts, zone) for ts in result["timestamp"] if ts is not None
+    ]
+    market_local = _dt.datetime.fromtimestamp(market_time, zone)
+    market_date = market_local.date().isoformat()
 
     if symbol.endswith("=F"):
-        return _futures_series(records, market_time, offset, price)
+        return _futures_series(records, opened, market_local, price)
 
-    bars = [(r["Date"], r["Close"]) for r in records]
+    bars = [(t.date().isoformat(), r["Close"]) for t, r in zip(opened, records)]
     # 休場日や寄り付き前には、値の無い足だけが末尾に付くことがある
     while bars and bars[-1][1] is None and bars[-1][0] > market_date:
         bars.pop()
@@ -143,7 +157,7 @@ def _parse_yahoo_series(payload: dict, symbol: str, now: float | None = None) ->
 
     period = ((meta.get("currentTradingPeriod") or {}).get("regular")) or {}
     start, end = period.get("start"), period.get("end")
-    last_ts = [ts for ts in result["timestamp"] if ts is not None][len(bars) - 1]
+    last_ts = opened[len(bars) - 1].timestamp()
     if start is None or end is None:
         in_session = True  # 判定できないときは確定値と言わない
     elif last_ts < start:
@@ -151,11 +165,11 @@ def _parse_yahoo_series(payload: dict, symbol: str, now: float | None = None) ->
     else:
         now = _now_epoch() if now is None else now
         # 配信が遅れるため、終了時刻を過ぎただけでは確定とみなさない
-        in_session = now < end or market_time < end - _CLOSE_TOLERANCE_SECONDS
-    return _YahooSeries(bars, market_time, in_session)
+        in_session = now < end or market_time < end - _CLOSE_TOLERANCE_SECONDS.get(symbol, 0)
+    return _YahooSeries(with_expected_sessions(bars, _calendar_of(symbol)), market_time, in_session)
 
 
-def _futures_series(records, market_time: int, offset: int, price) -> _YahooSeries | None:
+def _futures_series(records, opened, market_local, price) -> _YahooSeries | None:
     """CME系の先物。値は常に「その時刻の取引値」として扱い、終値とは呼ばない。
 
     夜間取引はニューヨーク18時から翌営業日の扱いになる。日付だけで比べると、
@@ -163,16 +177,16 @@ def _futures_series(records, market_time: int, offset: int, price) -> _YahooSeri
     """
     if price is None:
         return None
-    trade_date = _dt.datetime.fromtimestamp(
-        market_time + offset + 6 * 3600, tz=_dt.timezone.utc
-    ).date().isoformat()
-    closes: dict[str, float | None] = {}
-    for r in records:
-        # 取引中の値の行は前日と同じ日付で末尾に付くため、先に来た日足を正とする
-        if r["Date"] < trade_date and r["Date"] not in closes:
+    trade_date = (market_local.replace(tzinfo=None) + _dt.timedelta(hours=6)).date().isoformat()
+    bars: list[tuple[str, float | None]] = []
+    for t, r in zip(opened, records):
+        # 日足は0時ちょうどに始まる。末尾に付く取引中の値の行（時刻が半端）は終値ではない
+        day = t.date().isoformat()
+        if (t.hour, t.minute) == (0, 0) and day < trade_date:
             thin = (r["MarketVolume"] or 0) < _FUTURES_MIN_VOLUME
-            closes[r["Date"]] = None if thin else r["Close"]
-    return _YahooSeries(sorted(closes.items()) + [(trade_date, float(price))], market_time, True)
+            bars.append((day, None if thin else r["Close"]))
+    bars.append((trade_date, float(price)))
+    return _YahooSeries(with_expected_sessions(bars, "us"), int(market_local.timestamp()), True)
 
 
 def _fetch_yahoo_series(symbol: str, from_date: _dt.date) -> _YahooSeries | None:
@@ -187,7 +201,8 @@ def _fetch_yahoo_series(symbol: str, from_date: _dt.date) -> _YahooSeries | None
 def _parse_smd_table(html: str, expected_headers: list[str]) -> dict[str, list[str]]:
     """stock-marketdata.com の日次テーブルを {日付: セル文字列のリスト} で返す。
 
-    値の意味は見出しの並びでしか分からないため、想定と違えば空を返して使わない。
+    値の意味は見出しの並びでしか分からないため、見出しが一致する表だけを読む。
+    該当する表が1つに決まらない・同じ日の行が重なるときは、空を返して使わない。
     （2026-12 に data-x 属性が消えて、旧方式の読み取りが静かに失敗していた）
     """
     import re
@@ -195,16 +210,23 @@ def _parse_smd_table(html: str, expected_headers: list[str]) -> dict[str, list[s
     def text(cell: str) -> str:
         return re.sub(r"<[^>]*>", "", cell).strip()
 
-    headers = [text(c) for c in re.findall(r"<th[^>]*>(.*?)</th>", html, re.S)]
-    if headers[: len(expected_headers)] != expected_headers:
+    tables = []
+    for table in re.findall(r"<table[^>]*>.*?</table>", html, re.S):
+        headers = [text(c) for c in re.findall(r"<th[^>]*>(.*?)</th>", table, re.S)]
+        if headers[: len(expected_headers)] == expected_headers:
+            tables.append(table)
+    if len(tables) != 1:
         return {}
 
     rows: dict[str, list[str]] = {}
-    for row in re.findall(r"<tr>\s*<td>\d{4}年.*?</tr>", html, re.S):
+    for row in re.findall(r"<tr>\s*<td>\d{4}年.*?</tr>", tables[0], re.S):
         cells = [text(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
         day = re.fullmatch(r"(\d{4})年(\d{1,2})月(\d{1,2})日", cells[0])
         if day and len(cells) >= len(expected_headers):
-            rows["{}-{:0>2}-{:0>2}".format(*day.groups())] = cells
+            iso = "{}-{:0>2}-{:0>2}".format(*day.groups())
+            if iso in rows:
+                return {}
+            rows[iso] = cells
     return rows
 
 
@@ -235,7 +257,10 @@ def _fill_nikkei_gaps(
 ) -> list[tuple[str, float | None]]:
     """Yahoo で欠けた日だけを補う。Yahoo に値がある日は上書きしない。"""
     known = {day: close for day, close in bars if close is not None}
-    for day in known.keys() & smd.keys():
+    overlap = known.keys() & smd.keys()
+    if not overlap:
+        return bars  # 同じ数値だと確かめられない表では補わない
+    for day in overlap:
         if abs(known[day] - smd[day]) / known[day] > _SMD_MAX_GAP_RATIO:
             logger.warning(f"日経平均の値が取得元で食い違うため補完しません: {day}")
             return bars
@@ -258,6 +283,7 @@ def _fetch_nikkei_series(from_date: _dt.date) -> _YahooSeries | None:
     smd = _fetch_smd_nikkei()
     if series is None:
         bars = sorted((d, v) for d, v in smd.items() if d >= from_date.isoformat())
+        bars = with_expected_sessions(bars, "tokyo")
         return _YahooSeries(bars, 0, False) if bars else None
     if not series.in_session:
         return _YahooSeries(_fill_nikkei_gaps(series.bars, smd), series.market_time, False)
@@ -294,38 +320,21 @@ def _quote_from_series(item, series: _YahooSeries | None) -> Quote:
     )
 
 
-def _load_topix_rows(from_date: _dt.date):
-    """日次処理が保存した TOPIX を DB から読む（date, topix_close, topix_prev_close, ...）。"""
+def _load_topix_bars(from_date: _dt.date) -> list[tuple[str, float | None]]:
+    """日次処理が保存した TOPIX を (日付, 終値 or None) の古い順で読む。保存値が無ければ空。"""
+    import pandas as pd
+
     from src.storage.db import get_market_breadth_df
 
     df = get_market_breadth_df(from_date=from_date.isoformat(), market_scope="TSE_PRIME")
     if df is None or df.empty:
-        return None
-    df = df.dropna(subset=["topix_close"]).sort_values("date")
-    return df if not df.empty else None
-
-
-def _topix_quote(item, from_date: _dt.date) -> Quote:
-    import pandas as pd
-
-    label, ticker, category, unit = item
-    df = _load_topix_rows(from_date)
-    if df is None:
-        return Quote(label, ticker, category, unit, error="DBに保存値なし")
-    row = df.iloc[-1]
-    close, prev = float(row["topix_close"]), row["topix_prev_close"]
-    change = close - float(prev) if pd.notna(prev) and prev else None
-    return Quote(
-        label=label,
-        ticker=ticker,
-        category=category,
-        unit=unit,
-        value=close,
-        change=change,
-        change_pct=change / float(prev) * 100.0 if change is not None else None,
-        ok=True,
-        as_of=str(row["date"])[:10],
-    )
+        return []
+    df = df.sort_values("date")
+    bars = [
+        (str(day)[:10], float(close) if pd.notna(close) else None)
+        for day, close in zip(df["date"], df["topix_close"])
+    ]
+    return with_expected_sessions(bars, "tokyo")
 
 
 def _quote_from_instrument(item) -> Quote:
@@ -333,7 +342,7 @@ def _quote_from_instrument(item) -> Quote:
     from_date = _dt.datetime.now(_JST).date() - _dt.timedelta(days=_QUOTE_LOOKBACK_DAYS)
     try:
         if symbol == _TOPIX_TICKER:
-            return _topix_quote(item, from_date)
+            return _quote_from_series(item, _YahooSeries(_load_topix_bars(from_date), 0, False))
         if symbol == _NIKKEI_YAHOO_SYMBOL:
             return _quote_from_series(item, _fetch_nikkei_series(from_date))
         return _quote_from_series(item, _fetch_yahoo_series(symbol, from_date))
@@ -420,15 +429,17 @@ def fetch_quotes(instruments=None) -> list[Quote]:
     それ以外は直近の終値（as_of は取引所の日付）。
     """
     instruments = instruments or MARKET_INSTRUMENTS
-    with ThreadPoolExecutor(max_workers=8) as executor:
+    # 取得元が無応答でも待ち時間が1銘柄ぶんで済むよう、全部を同時に取りに行く
+    with ThreadPoolExecutor(max_workers=len(instruments) + 1) as executor:
+        vi = executor.submit(_fetch_nikkei_vi_quote)
         daily = list(executor.map(_quote_from_instrument, instruments))
-    return [_osaka_futures_unavailable()] + _insert_nikkei_vi(daily, _fetch_nikkei_vi_quote())
+    return [_osaka_futures_unavailable()] + _insert_nikkei_vi(daily, vi.result())
 
 
 def _fetch_nikkei_topix(from_date: _dt.date):
     """確定した終値だけの DataFrame(date, nikkei, topix, nt_ratio) を返す。失敗時 None。
 
-    片方しか無い日は、無い側を NaN のまま残す（行を落とすと欠損が見えなくなる）。
+    値の無い営業日は、両方とも無い日も含めて NaN の行で残す（落とすと欠損が見えなくなる）。
     """
     import pandas as pd
 
@@ -438,15 +449,14 @@ def _fetch_nikkei_topix(from_date: _dt.date):
         bars = series.bars[:-1] if series.in_session else series.bars
         nikkei = {day: close for day, close in bars if day >= from_date.isoformat()}
 
-    topix: dict[str, float] = {}
+    topix: dict[str, float | None] = {}
     try:
-        rows = _load_topix_rows(from_date)
-        if rows is not None:
-            topix = {str(d)[:10]: float(v) for d, v in zip(rows["date"], rows["topix_close"])}
+        topix = dict(_load_topix_bars(from_date))
     except Exception as exc:
         logger.warning(f"TOPIX を DB から読めません: {type(exc).__name__}")
 
-    days = sorted(nikkei.keys() | topix.keys())
+    known = sorted(nikkei.keys() | topix.keys())
+    days = [day for day, _ in with_expected_sessions([(day, None) for day in known], "tokyo")]
     if not days:
         return None
     df = pd.DataFrame({
@@ -502,16 +512,24 @@ def fetch_nikkei_topix_close_history(from_date=None, to_date=None):
 def fetch_nikkei_ohlc_history(from_date, to_date):
     """日経平均の日足OHLCを DataFrame(date, open, high, low, close) で返す。失敗時 None。
 
-    Yahoo チャートAPI を叩く既存の UsPriceClient をそのまま使う（HTTPコードを重複させない）。
-    to_yahoo_symbol() は "/"→"-" の変換だけなので ^N225 は素通りし、parse_chart_payload() は
-    meta.gmtoffset で取引所ローカル日付へ換算するため JST の営業日で正しく並ぶ。
+    確定した足だけを返す（取引中の足は、終値の時系列と同じ判定で外す）。
+    日本に夏時間は無いため、parse_chart_payload() の日付をそのまま使える。
     """
     try:
         import pandas as pd
 
-        from src.data_fetcher.us_price_client import UsPriceClient
+        from src.data_fetcher.us_price_client import UsPriceClient, parse_chart_payload
 
-        records = UsPriceClient().get_daily_ohlcv(_NIKKEI_YAHOO_SYMBOL, from_date, to_date)
+        client = UsPriceClient(timeout=_HTTP_TIMEOUT_SECONDS, max_retries=2)
+        payload = client.get_chart_payload(_NIKKEI_YAHOO_SYMBOL, from_date, to_date)
+        series = _parse_yahoo_series(payload, _NIKKEI_YAHOO_SYMBOL) if payload else None
+        if series is None:
+            return None
+        live_day = series.bars[-1][0] if series.in_session else None
+        records = [
+            r for r in parse_chart_payload(payload, _NIKKEI_YAHOO_SYMBOL)
+            if str(from_date)[:10] <= r["Date"] <= str(to_date)[:10] and r["Date"] != live_day
+        ]
         if not records:
             return None
 

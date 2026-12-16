@@ -7,6 +7,7 @@ app/__pycache__/streamlit_app_original.cpython-311.pyc は削除せず残す。
 from __future__ import annotations
 
 import sys
+import zlib
 from datetime import date
 from pathlib import Path
 
@@ -154,6 +155,7 @@ def main() -> None:
     )
     _apply_style()
     _require_login()
+    _keep_inputs()
 
     st.title("空売り比率インテリジェンス")
     st.caption(
@@ -167,58 +169,99 @@ def main() -> None:
         st.info("DBに保存済みの日付がありません。左メニューからデータ取得を実行してください。")
         return
 
+    # st.tabs は開いていないタブも毎回すべて実行する（実測で1操作163秒・SQL 1419回）。
+    # 選んだ画面だけを実行し、共通の集計もその画面が使うものだけにする。
+    page = st.radio("画面", _PAGES, horizontal=True, key="page", label_visibility="collapsed")
+    _render_page(page, selected_date)
+
+
+_PAGES = [
+    "概要", "⚖️ 需給モニター", "業種", "JPX内訳", "市場テーマ", "🌐 市場データ",
+    "📅 カレンダー", "AIレポート", "履歴", "🇺🇸 米国ショート",
+]
+
+# 画面を切り替えても残す入力欄（キーの先頭一致）。日付や銘柄の選択は、戻ったときに
+# 古い日付を最新と誤解しないよう、ここに入れず既定値へ戻す。
+_KEPT_INPUT_PREFIXES = (
+    "market_memo_", "ai_memo_", "house_view_editor_",
+    "market_auto_news_", "ai_auto_news_", "use_quality_feedback_",
+    "index_style_", "index_ema_",
+)
+
+
+# 画面の切り替えは再実行になり、実行中の処理を途中で止めることがある
+_DO_NOT_SWITCH = "（完了するまで画面を切り替えないでください）"
+
+_QUALITY_HISTORY_KEY = "quality_history"
+
+
+def _keep_inputs() -> None:
+    """表示していない入力欄の値を残す（Streamlit は描画しなかった入力欄の値を捨てる）。
+
+    対象の入力欄の既定値は、引数ではなく session_state に入れる。引数でも渡すと
+    「既定値と Session State の両方で値が設定された」という警告が画面に出る。
+    """
+    for key in list(st.session_state):
+        if str(key).startswith(_KEPT_INPUT_PREFIXES):
+            st.session_state[key] = st.session_state[key]
+
+
+def _render_page(page: str, selected_date: str) -> None:
+    """選んだ画面だけを、その画面に必要な集計とともに描く。"""
+    if page == "⚖️ 需給モニター":
+        _render_pressure_monitor(selected_date, get_market_short_ratio_df(to_date=selected_date))
+        return
+    if page == "🌐 市場データ":
+        _render_market_data_tab()
+        return
+    if page == "📅 カレンダー":
+        _render_calendar_tab(selected_date)
+        return
+    if page == "履歴":
+        _render_history_tab(selected_date)
+        return
+    if page == "🇺🇸 米国ショート":
+        _render_us_flow_tab()
+        return
+
     calc = RatioCalculator()
     today_summary = calc.get_today_summary(selected_date)
     if not today_summary:
         st.warning(f"{selected_date} のデータが見つかりません。")
         return
 
-    weekly_df = calc.get_weekly_trend(selected_date, days=14)
+    if page == "業種":
+        _render_sectors(today_summary, calc.get_weekly_trend(selected_date, days=14))
+        return
+
     market_trend_df = get_market_short_ratio_df(to_date=selected_date)
+    if page == "概要":
+        anomalies = _detect_anomalies(
+            today_summary, selected_date, calc.get_weekly_trend(selected_date, days=14)
+        )
+        _attach_flow_signals(today_summary, market_trend_df)
+        _render_overview(selected_date, today_summary, market_trend_df, anomalies)
+    elif page == "JPX内訳":
+        _attach_flow_signals(today_summary, market_trend_df)
+        _render_breakdown(today_summary)
+    elif page == "市場テーマ":
+        _attach_flow_signals(today_summary, market_trend_df)
+        _render_market_theme_tab(selected_date, today_summary, market_trend_df)
+    elif page == "AIレポート":
+        weekly_df = calc.get_weekly_trend(selected_date, days=14)
+        anomalies = _detect_anomalies(today_summary, selected_date, weekly_df)
+        _attach_flow_signals(today_summary, market_trend_df)
+        _attach_flow_signal_history(today_summary, selected_date, market_trend_df)
+        _render_ai_report_tab(selected_date, today_summary, weekly_df, anomalies)
+
+
+def _detect_anomalies(today_summary: dict, selected_date: str, weekly_df: pd.DataFrame) -> list:
     # 異常値の自己比Zは業種タブ・AIと同じ90日履歴で出す（同じ業種でZが食い違わないように）
     try:
         anomaly_history = _cached_sector_history(selected_date)
     except Exception:
         anomaly_history = weekly_df
-    anomalies = AnomalyDetector().detect(today_summary, anomaly_history)
-    _attach_flow_signals(today_summary, selected_date, calc, market_trend_df)
-
-    (
-        overview_tab,
-        pressure_tab,
-        sectors_tab,
-        breakdown_tab,
-        theme_tab,
-        market_data_tab,
-        calendar_tab,
-        report_tab,
-        history_tab,
-        us_flow_tab,
-    ) = st.tabs(
-        ["概要", "⚖️ 需給モニター", "業種", "JPX内訳", "市場テーマ", "🌐 市場データ",
-         "📅 カレンダー", "AIレポート", "履歴", "🇺🇸 米国ショート"]
-    )
-
-    with overview_tab:
-        _render_overview(selected_date, today_summary, market_trend_df, anomalies)
-    with pressure_tab:
-        _render_pressure_monitor(selected_date, market_trend_df)
-    with sectors_tab:
-        _render_sectors(today_summary, weekly_df)
-    with breakdown_tab:
-        _render_breakdown(today_summary)
-    with theme_tab:
-        _render_market_theme_tab(selected_date, today_summary)
-    with market_data_tab:
-        _render_market_data_tab()
-    with calendar_tab:
-        _render_calendar_tab(selected_date)
-    with report_tab:
-        _render_ai_report_tab(selected_date, today_summary, weekly_df, anomalies)
-    with history_tab:
-        _render_history_tab(selected_date)
-    with us_flow_tab:
-        _render_us_flow_tab()
+    return AnomalyDetector().detect(today_summary, anomaly_history)
 
 
 def _shift_ym(year: int, month: int, delta: int) -> tuple[int, int]:
@@ -530,10 +573,10 @@ def _render_index_charts(date_min, date_max, key_prefix: str) -> None:
             key=f"index_style_{key_prefix}",
         )
     with ema_col:
+        st.session_state.setdefault(f"index_ema_{key_prefix}", list(_EMA_PERIODS))
         ema_periods = st.multiselect(
             "日経平均に重ねるEMA",
             list(_EMA_PERIODS),
-            default=list(_EMA_PERIODS),
             format_func=lambda period: f"EMA{period}",
             key=f"index_ema_{key_prefix}",
         )
@@ -892,12 +935,14 @@ def _sidebar() -> str | None:
             target = target_preview_date
             with st.spinner(f"{target} の空売りデータを取得中..."):
                 result = fetch_and_store_short_ratio_date(target)
+            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
             _show_fetch_result(result)
             st.rerun()
 
         if st.button(f"直近{AUTO_FETCH_DAYS}営業日を取得", use_container_width=True):
             with st.spinner("直近データを取得中..."):
                 result = fetch_and_store_recent_short_ratio(AUTO_FETCH_DAYS)
+            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
             _show_fetch_result(result)
             st.rerun()
 
@@ -1074,15 +1119,20 @@ def fetch_and_store_recent_short_ratio(days: int = AUTO_FETCH_DAYS) -> dict:
     }
 
 
-def _attach_flow_signals(
-    today_summary: dict,
-    selected_date: str,
-    calc: RatioCalculator,
-    market_trend_df: pd.DataFrame,
-) -> None:
-    analyzer = FlowSignalAnalyzer()
-    today_summary["flow_signals"] = analyzer.detect(today_summary, market_trend_df)
+def _attach_flow_signals(today_summary: dict, market_trend_df: pd.DataFrame) -> None:
+    """当日のシグナルを付ける。"""
+    today_summary["flow_signals"] = FlowSignalAnalyzer().detect(today_summary, market_trend_df)
 
+
+def _attach_flow_signal_history(
+    today_summary: dict, selected_date: str, market_trend_df: pd.DataFrame
+) -> None:
+    """直近14営業日のシグナル履歴を付ける（1日ずつ集計するため遅い）。
+
+    使うのはAIレポートとテーマ判定だけ。省くと両方の結果が変わるので、その直前で必ず呼ぶ。
+    """
+    calc = RatioCalculator()
+    analyzer = FlowSignalAnalyzer()
     dates = [
         current_date
         for current_date in sorted(get_saved_short_ratio_dates())
@@ -1800,7 +1850,9 @@ def _render_breakdown(today_summary: dict) -> None:
         st.dataframe(_ja_frame(pd.DataFrame(signals)), hide_index=True, use_container_width=True)
 
 
-def _render_market_theme_tab(selected_date: str, today_summary: dict) -> None:
+def _render_market_theme_tab(
+    selected_date: str, today_summary: dict, market_trend_df: pd.DataFrame
+) -> None:
     st.subheader("市場テーマ調査")
     manual_news = st.text_area(
         "今日の市場メモ / 追加ニュース",
@@ -1811,6 +1863,7 @@ def _render_market_theme_tab(selected_date: str, today_summary: dict) -> None:
     auto_fetch_news = st.checkbox(
         "Tavilyでニュース取得を試す",
         value=False,
+        key=f"market_auto_news_{selected_date}",
         help="TAVILY_API_KEYが設定されている場合だけ外部APIを呼びます。",
     )
 
@@ -1818,7 +1871,8 @@ def _render_market_theme_tab(selected_date: str, today_summary: dict) -> None:
         st.warning("TAVILY_API_KEY が未設定です。チェックしてもニュース取得はスキップされます。")
 
     if st.button("市場テーマを判定", use_container_width=True):
-        with st.spinner("市場テーマを組み立て中..."):
+        with st.spinner(f"市場テーマを組み立て中...{_DO_NOT_SWITCH}"):
+            _attach_flow_signal_history(today_summary, selected_date, market_trend_df)
             bundle = build_market_context_bundle(
                 target_date=selected_date,
                 today_summary=today_summary,
@@ -1835,6 +1889,7 @@ def _render_market_theme_tab(selected_date: str, today_summary: dict) -> None:
                 selected_date,
                 [item.to_dict() for item in bundle.fetched_news],
             )
+            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
         st.session_state[f"context_preview_{selected_date}"] = bundle.to_prompt_block()
         st.success("市場テーマ判定を保存しました。")
 
@@ -1947,11 +2002,14 @@ def _render_house_view_editor() -> None:
                 "未設定です。現在の相場観を入力すると、AIレポートの支配的マクロ背景の"
                 "起点になり、当日ニュースと突合されます（古い固定文より優先）。"
             )
+        # 保存値が変わったら（保存直後や別の端末での更新）、書きかけを捨てて新しい値を出す
+        saved_text = hv.content if has_view else ""
+        editor_key = f"house_view_editor_{zlib.crc32(saved_text.encode('utf-8'))}"
+        st.session_state.setdefault(editor_key, saved_text)
         text = st.text_area(
             "現在の相場観（主役テーマ・金利/為替/原油観・注目セクター・想定リスク等）",
-            value=hv.content if has_view else "",
             height=160,
-            key="house_view_editor",
+            key=editor_key,
             help="平日19時の自動レポートもこの内容を使います。相場観が変わったら更新してください。",
         )
         if st.button("ハウスビューを保存", key="save_house_view"):
@@ -2035,7 +2093,7 @@ def _render_ai_report_tab(
     _render_effective_model_caption()
 
     if st.button("Gemini AIレポートを生成", type="primary", use_container_width=True):
-        with st.spinner("Geminiでレポート生成中..."):
+        with st.spinner(f"Geminiでレポート生成中...{_DO_NOT_SWITCH}"):
             quality_feedback = quality_feedback_preview if use_quality_feedback else ""
             before_quality_row = (
                 _build_report_quality_row_from_markdown(
@@ -2077,6 +2135,7 @@ def _render_ai_report_tab(
                 model_used=generator.model_name,
             )
             save_ai_report_quality_comparison(selected_date, quality_comparison_markdown)
+            st.session_state.pop(_QUALITY_HISTORY_KEY, None)
             st.session_state[f"quality_regen_comparison_{selected_date}"] = quality_comparison
             st.session_state[f"quality_regen_comparison_md_{selected_date}"] = (
                 quality_comparison_markdown
@@ -2122,9 +2181,9 @@ def _render_quality_feedback_preview(selected_date: str, quality_feedback: str) 
     with st.expander("再生成時にGeminiへ渡す改善メモ", expanded=False):
         st.caption("前回保存レポートの品質チェック結果から自動生成した改善指示です。")
         st.code(quality_feedback, language="markdown")
+        st.session_state.setdefault(f"use_quality_feedback_{selected_date}", True)
         return st.checkbox(
             "この改善メモを再生成プロンプトに反映する",
-            value=True,
             key=f"use_quality_feedback_{selected_date}",
         )
 
@@ -2301,7 +2360,24 @@ def _render_history_tab(selected_date: str) -> None:
 
 def _render_report_quality_history(report_dates: list[str]) -> None:
     st.subheader("AIレポート品質履歴")
-    quality_rows = _build_report_quality_history_rows(report_dates)
+    # 全レポートを採点し直すため数分かかる。押したときだけ計算し、結果はこの接続の間だけ持つ
+    stored = st.session_state.get(_QUALITY_HISTORY_KEY)
+    if st.button("品質履歴を更新" if stored else "品質履歴を読み込む", key="load_quality_history"):
+        with st.spinner(f"過去のレポートを採点中...数分かかることがあります{_DO_NOT_SWITCH}"):
+            stored = {
+                "rows": _build_report_quality_history_rows(report_dates),
+                "report_dates": list(report_dates),
+                "calculated_at": pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M"),
+            }
+        st.session_state[_QUALITY_HISTORY_KEY] = stored
+    if not stored:
+        st.caption(f"保存済みレポート{len(report_dates)}本の採点結果と推移を表示します。")
+        return
+
+    st.caption(f"🕒 計算時点: {stored['calculated_at']}（JST）。その後の変更は「品質履歴を更新」で反映します。")
+    if stored["report_dates"] != list(report_dates):
+        st.warning("計算後にレポートが増減しています。下の内容は計算時点のものです。")
+    quality_rows = stored["rows"]
     if not quality_rows:
         st.info("品質履歴を作成できるAIレポートがありません。")
         return
@@ -2499,13 +2575,6 @@ def _apply_style() -> None:
         }
         h1, h2, h3 {
             letter-spacing: 0;
-        }
-        .stTabs [data-baseweb="tab-list"] {
-            gap: 6px;
-        }
-        .stTabs [data-baseweb="tab"] {
-            border-radius: 6px 6px 0 0;
-            padding: 10px 14px;
         }
         </style>
         """,

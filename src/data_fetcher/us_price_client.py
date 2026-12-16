@@ -128,8 +128,15 @@ def parse_chart_payload(payload: dict, ticker: str) -> list[dict]:
 class UsPriceClient:
     """Yahoo Finance chart API の日足取得クライアント"""
 
-    def __init__(self, request_interval: float = _DEFAULT_REQUEST_INTERVAL) -> None:
+    def __init__(
+        self,
+        request_interval: float = _DEFAULT_REQUEST_INTERVAL,
+        timeout: float = _REQUEST_TIMEOUT_SECONDS,
+        max_retries: int = _MAX_NETWORK_RETRIES,
+    ) -> None:
         self.request_interval = request_interval
+        self.timeout = timeout
+        self.max_retries = max_retries
         self._last_request_at: float = 0.0
 
     def get_daily_ohlcv(self, ticker: str, from_date, to_date) -> list[dict]:
@@ -137,15 +144,7 @@ class UsPriceClient:
         start = datetime.strptime(normalize_date(from_date), "%Y-%m-%d").date()
         end = datetime.strptime(normalize_date(to_date), "%Y-%m-%d").date()
 
-        # 端の足が欠けないよう前後に余裕を持たせる
-        period1 = int(datetime.combine(
-            start - timedelta(days=4), datetime.min.time(), tzinfo=timezone.utc
-        ).timestamp())
-        period2 = int(datetime.combine(
-            end + timedelta(days=2), datetime.min.time(), tzinfo=timezone.utc
-        ).timestamp())
-
-        payload = self._request(ticker, period1, period2)
+        payload = self.get_chart_payload(ticker, from_date, to_date)
         if payload is None:
             return []
 
@@ -157,6 +156,21 @@ class UsPriceClient:
         ]
         logger.debug(f"日足取得: {ticker} / {len(records)}件")
         return records
+
+    def get_chart_payload(self, ticker: str, from_date, to_date) -> Optional[dict]:
+        """日足のJSONをそのまま返す（取引時間など meta も要る呼び出し側向け）。失敗時 None。"""
+        start = datetime.strptime(normalize_date(from_date), "%Y-%m-%d").date()
+        end = datetime.strptime(normalize_date(to_date), "%Y-%m-%d").date()
+
+        # 端の足が欠けないよう前後に余裕を持たせる
+        period1 = int(datetime.combine(
+            start - timedelta(days=4), datetime.min.time(), tzinfo=timezone.utc
+        ).timestamp())
+        period2 = int(datetime.combine(
+            end + timedelta(days=2), datetime.min.time(), tzinfo=timezone.utc
+        ).timestamp())
+
+        return self._request(ticker, period1, period2)
 
     def get_daily_ohlcv_bulk(
         self,
@@ -191,17 +205,17 @@ class UsPriceClient:
             "interval": "1d",
         }
 
-        for attempt in range(1, _MAX_NETWORK_RETRIES + 1):
+        for attempt in range(1, self.max_retries + 1):
             self._throttle()
             try:
                 response = requests.get(
                     url,
                     params=params,
                     headers=_HEADERS,
-                    timeout=_REQUEST_TIMEOUT_SECONDS,
+                    timeout=self.timeout,
                 )
             except requests.RequestException as e:
-                if attempt >= _MAX_NETWORK_RETRIES:
+                if attempt >= self.max_retries:
                     logger.warning(f"日足取得失敗（通信エラー）: {ticker} / {e}")
                     return None
                 time.sleep(_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
@@ -218,7 +232,7 @@ class UsPriceClient:
                 logger.warning(f"銘柄が見つかりません: {ticker}")
                 return None
 
-            if attempt >= _MAX_NETWORK_RETRIES:
+            if attempt >= self.max_retries:
                 logger.warning(f"日足取得失敗: {ticker} / HTTP {response.status_code}")
                 return None
             time.sleep(_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))

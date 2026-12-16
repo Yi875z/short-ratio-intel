@@ -630,8 +630,8 @@ def _render_market_data_tab() -> None:
         cols = st.columns(min(len(cat_quotes), 4))
         for i, q in enumerate(cat_quotes):
             with cols[i % len(cols)]:
-                # delta に文字を渡すと必ず上向きの矢印が付くため、未取得の注記はカードの外に出す
-                has_change = q.change is not None
+                # delta に注記を渡すと上向きの矢印が付くため、カードの下に出す
+                has_change = pd.notna(q.change) and pd.notna(q.change_pct)
                 label = f"{q.label}　🕒{_short_as_of(q.as_of)}" if q.as_of else q.label
                 st.metric(
                     label=label,

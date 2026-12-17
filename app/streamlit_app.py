@@ -2878,7 +2878,11 @@ def _apply_style() -> None:
             stroke: rgba(49, 51, 63, 0.6) !important;
         }
         /* 新しい Streamlit は前日比を淡い色で描く。上げ下げと色の対応（delta_color）は
-           変えずに、白いカードの上で読める濃さまで暗くする */
+           変えずに、白いカードの上で読める濃さまで暗くする。1.68 は暗い配色のとき背景も
+           濃く塗るため、暗くした文字が埋もれないよう背景は透明にする */
+        div[data-testid="stMetricDelta"] {
+            background: transparent !important;
+        }
         div[data-testid="stMetricDelta"] > * {
             filter: brightness(0.55);
         }

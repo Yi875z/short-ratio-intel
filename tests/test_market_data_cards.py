@@ -104,5 +104,8 @@ def test_card_delta_and_help_icon_stay_readable_on_white(monkeypatch):
     app_module._apply_style()
     delta = css[0].split('div[data-testid="stMetricDelta"] > * {')[1].split("}")[0]
     assert "filter: brightness(0.55);" in delta
+    # 1.68 は背景を濃い色で塗るので、文字だけ暗くすると埋もれる
+    chip = css[0].split('div[data-testid="stMetricDelta"] {')[1].split("}")[0]
+    assert "background: transparent !important;" in chip
     icon = css[0].split('[data-testid="stTooltipIcon"] svg {')[1].split("}")[0]
     assert "!important" in icon

@@ -34,6 +34,7 @@ def _page():
 def calls(monkeypatch):
     """DBと外部取得を使わずに main() を動かし、重い処理の呼び出しを記録する。"""
     seen = []
+    monkeypatch.setenv("SHORT_RATIO_LOCAL_NO_LOGIN", "1")  # ログインは test_login_gate.py で確かめる
     calc = SimpleNamespace(
         get_today_summary=lambda day: {"date": day, "sector_data": []},
         get_weekly_trend=lambda day, days: pd.DataFrame(),

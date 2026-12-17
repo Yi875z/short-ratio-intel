@@ -4,7 +4,8 @@
 > 本ファイルへの参照のみを記載し、ルール本文を複製しないこと。
 > 新しいAIエージェントを導入する場合も、そのエージェントの規約ファイルから本ファイルを参照させるだけでよい。
 
-- 最終更新: 2026-10-01（AIレポートの書き手を ChatGPT Pro の dots へ。Drive 受け渡し・検証付き取り込み。テスト基準523件）
+- 最終更新: 2026-12-17（ログインを bcrypt から Streamlit の st.login＋Cloudflare Access へ変更）
+- 前の更新: 2026-10-01（AIレポートの書き手を ChatGPT Pro の dots へ。Drive 受け渡し・検証付き取り込み。テスト基準523件）
 - 前々回: 2026-09-30（AIレポートを19項目へ再編・ナレッジを章抽出へ・業種行に自己比と売買代金シェア・表現lint追加・自己点検3件追加。既定モデルを 3.6 へ戻し 3.8 は不採用。全モデル 503 時の巡回やり直しと Worker 重複起動のガード。テスト基準を497件へ更新）
 - 前回: 2026-09-03（JPXの公開範囲を実測し直して訂正＝一覧は当月全営業日・アーカイブは過去12ヶ月全営業日。内訳欠測の検知2経路化、breakdown_source 列の追加）
 - 対象プロジェクト: short-ratio-intel（JPX空売り比率の取得・分析・Gemini AIレポート生成 Streamlit アプリ）
@@ -76,7 +77,7 @@
 
 - **技術スタック**: Python 3.12（Streamlit Community Cloud 固定。新しすぎる Python は固定依存の wheel が無くビルド失敗する）/
   pandas 2.2.0 / SQLAlchemy 2.0.27 / psycopg2-binary / pydantic 2.6.0 / loguru / feedparser / Streamlit / Gemini API / pytest
-- **起動コマンド**: `streamlit run app/streamlit_app.py`（本番は Streamlit Community Cloud・bcrypt ログイン付き。main へ push すると自動再デプロイ）
+- **起動コマンド**: `streamlit run app/streamlit_app.py`（本番は Streamlit Community Cloud・Cloudflare Access の本人確認付き。`[auth]` が欠けると開かない。手元は `アプリ起動.bat` か `SHORT_RATIO_LOCAL_NO_LOGIN=1`。main へ push すると自動再デプロイ）
 - **テストコマンド**: `pytest`（基準: 全523件パス。2026-10-01 実測 22秒。dots 受け渡し・取り込み検証・連休明けの前日比を追加）
 - **DBスキーマの正**: `src/storage/db.py` の `get_engine()` が `DATABASE_URL` ありで Supabase(PostgreSQL)、無しでローカル SQLite に切替。
   スキーマ定義の正本ファイルは未確認（`src/storage/` 配下を参照）

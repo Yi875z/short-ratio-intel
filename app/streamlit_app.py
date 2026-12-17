@@ -6,11 +6,14 @@ app/__pycache__/streamlit_app_original.cpython-311.pyc は削除せず残す。
 """
 from __future__ import annotations
 
+import os
 import sys
 import zlib
+from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pandas as pd
 import plotly.express as px
@@ -119,36 +122,69 @@ from config.us_universe import TICKER_GROUP, ai_category, japanese_name
 AUTO_FETCH_DAYS = 5
 
 
-def _require_login() -> None:
-    """Streamlit Cloud の公開URLを bcrypt でログイン保護する。
+# 認証なしで開くことを許す合図。手元の起動（アプリ起動.bat）だけが付ける。
+_LOCAL_NO_LOGIN_ENV = "SHORT_RATIO_LOCAL_NO_LOGIN"
 
-    secrets.toml に [auth] セクションが無い場合（ローカル開発など）は
-    認証なしでそのまま通す。Cloud では [auth] を設定して保護を有効化する。
+_LOGIN_SETTING_KEYS = (
+    "redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url", "allowed_email",
+)
+
+
+def _login_setting_problems(auth) -> list[str]:
+    """ログイン設定の不備を項目名で返す（値は秘密なので画面にもログにも出さない）。"""
+    if not isinstance(auth, Mapping):
+        return ["[auth]"]
+    values = {key: auth.get(key) for key in _LOGIN_SETTING_KEYS}
+    bad = {
+        key for key, value in values.items()
+        if not isinstance(value, str) or not value.strip() or "ここに" in value
+    }
+    # 短い署名鍵は推測され、ログイン済みの印を偽造されうる
+    if "cookie_secret" not in bad and len(values["cookie_secret"]) < 32:
+        bad.add("cookie_secret")
+    if "redirect_uri" not in bad and not values["redirect_uri"].endswith("/oauth2callback"):
+        bad.add("redirect_uri")
+    if "server_metadata_url" not in bad:
+        url = urlsplit(values["server_metadata_url"])
+        if url.scheme != "https" or not (url.hostname or "").endswith(".cloudflareaccess.com"):
+            bad.add("server_metadata_url")
+    return [key for key in _LOGIN_SETTING_KEYS if key in bad]
+
+
+def _require_login() -> None:
+    """Cloudflare の本人確認を通った、許可済みのメールアドレスだけを通す。
+
+    設定が無い・足りないときは開かない。認証なしで通すのは、[auth] が無く、かつ
+    手元の起動で合図の環境変数を付けたときだけ。ログイン状態は Streamlit の仕様で
+    最長30日（延長されない）。cookie_secret を変えると全端末がログアウトになる。
     """
     try:
-        has_auth = "auth" in st.secrets
-    except Exception:  # secrets ファイル自体が無い環境
-        has_auth = False
-    if not has_auth or st.session_state.get("authenticated"):
+        auth = st.secrets["auth"] if "auth" in st.secrets else None
+    except Exception:  # secrets ファイルが無い・壊れている
+        auth = None
+    if auth is None and os.getenv(_LOCAL_NO_LOGIN_ENV) == "1":
         return
 
-    cfg = st.secrets["auth"]
-    st.title("空売り比率インテリジェンス")
-    with st.form("login"):
-        st.subheader("ログイン")
-        username = st.text_input("ユーザー名")
-        password = st.text_input("パスワード", type="password")
-        if st.form_submit_button("ログイン"):
-            import bcrypt
+    problems = _login_setting_problems(auth)
+    if not problems and st.user.get("is_logged_in") is True:
+        email = str(st.user.get("email") or "").strip().casefold()
+        if email == auth["allowed_email"].strip().casefold():
+            return
+        st.title("空売り比率インテリジェンス")
+        st.error("このメールアドレスでは閲覧できません。")
+        st.button("別のメールアドレスでやり直す", on_click=st.logout)
+        st.stop()
 
-            ok = username == cfg.get("username") and bcrypt.checkpw(
-                password.encode(), str(cfg.get("password_hash", "")).encode()
-            )
-            if ok:
-                st.session_state["authenticated"] = True
-                st.rerun()
-            else:
-                st.error("ユーザー名またはパスワードが違います")
+    st.title("空売り比率インテリジェンス")
+    if problems:
+        logger.error("ログイン設定の不備: {}", ", ".join(problems))
+        st.error(
+            "ログイン設定が足りないか正しくないため、画面を開けません。確認する項目: " + ", ".join(problems)
+        )
+        st.caption("手元のPCで使うときは「アプリ起動.bat」から起動してください。")
+        st.stop()
+    st.write("Cloudflare の本人確認でログインします。登録済みのメールアドレスに届くコードを入力してください。")
+    st.button("ログイン", type="primary", on_click=st.login)
     st.stop()
 
 

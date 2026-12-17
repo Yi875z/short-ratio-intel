@@ -22,7 +22,7 @@ JPXの空売り集計データと業種別空売り比率を取得・分析し�
 | 閲覧 | スマホ/PCブラウザ（Streamlit Cloud） | `localhost:8501` |
 | データ取得 | GitHub Actions が平日自動 | `アプリ起動.bat` から手動ボタン |
 | DB | Supabase(PostgreSQL) | ローカル SQLite（`DATABASE_URL` 未設定時） |
-| ログイン | bcrypt 認証あり | 認証なし |
+| ログイン | Cloudflare の本人確認（最長30日） | 認証なし（起動時の合図 `SHORT_RATIO_LOCAL_NO_LOGIN=1` が必要） |
 
 ---
 
@@ -37,7 +37,7 @@ GitHub Actions（平日19:00 JST）           Streamlit Community Cloud（常時
                      （市場データ・AIレポート・ナレッジを一元保存）
 ```
 
-- **公開URL**: Streamlit Cloud の `*.streamlit.app`（ブックマーク可）。開くと bcrypt ログイン画面が出る。ユーザー名・パスワードは作成者が保持（このリポジトリは公開のため、認証情報は記載しない）。
+- **公開URL**: Streamlit Cloud の `*.streamlit.app`（ブックマーク可）。開いて「ログイン」を押すと Cloudflare の本人確認に移り、メールに届くコードを入れると開く。ログイン状態は最長30日。設定と端末紛失時の対応は `DEPLOY.md` ステップ7（このリポジトリは公開のため、認証情報は記載しない）。
 - **GitHubリポジトリ**: `Yi875z/short-ratio-intel`（Public。Streamlit Cloud 無料プランの要件）
 - **Supabase**: Tokyo(ap-northeast-1) / nano。SQLAlchemy が Session pooler 接続文字列（`DATABASE_URL`）で直接続。REST API キーは使わない。
 - **秘密情報**: `DATABASE_URL` / `GEMINI_API_KEY` / `TAVILY_API_KEY` は GitHub Secrets と Streamlit Cloud Secrets に登録（リポジトリには含めない）。`.env` と `.streamlit/secrets.toml` は `.gitignore` 済み。
@@ -87,6 +87,7 @@ python -m scripts.fetch_short_ratio --date 2026-05-28  # 特定日のみ
 ### コマンドで起動
 
 ```powershell
+$env:SHORT_RATIO_LOCAL_NO_LOGIN = "1"
 python -m streamlit run app\streamlit_app.py
 ```
 
@@ -137,7 +138,7 @@ C:\CarSol\short-ratio-intel\
 ├── DEPLOY.md                            ← クラウド構築手順（再現用）
 ├── .github\workflows\daily_fetch.yml    ← 定時取得ワークフロー
 ├── .streamlit\secrets.toml.example      ← Streamlit Cloud Secrets のテンプレ
-├── app\streamlit_app.py                 ← アプリ本体（先頭でbcryptログイン）
+├── app\streamlit_app.py                 ← アプリ本体（先頭でログイン確認）
 ├── src\
 │   ├── data_fetcher\                    ← JPX PDF / stock-marketdata スクレイパー
 │   ├── ai_engine\gemini_client.py       ← Geminiレポート生成（JSON修復つき）
@@ -156,7 +157,7 @@ C:\CarSol\short-ratio-intel\
 
 ## 重要な注意事項
 
-- **秘密情報をコミットしない**: `.env`・`.streamlit/secrets.toml`・`*.db` は `.gitignore` 済み。リポジトリは公開なので、APIキー・接続文字列・ログインパスワードを追跡ファイルに書かない。
+- **秘密情報をコミットしない**: `.env`・`.streamlit/secrets.toml`・`*.db` は `.gitignore` 済み。リポジトリは公開なので、APIキー・接続文字列・ログインの秘密の値を追跡ファイルに書かない。
 - **DBの切替**: `DATABASE_URL` があれば Supabase、無ければ SQLite。ローカルで本番DBを触りたくないときは `.env` の `DATABASE_URL` をコメントアウトする。
 - **`streamlit_app_original.cpython-311.pyc`**: 2026-05-07 の文字コード破損からの旧復旧用バックアップ。現在の `streamlit_app.py` は通常ソースとして保守する（2026-05-19 復元済み）。通常起動では使わない。
 

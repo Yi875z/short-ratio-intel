@@ -16,14 +16,14 @@ sqlalchemy==2.0.27
 psycopg2-binary==2.9.9  # Supabase(PostgreSQL) 接続用。未設定時は SQLite なので開発では未使用
 
 # Auth (Streamlit Cloud 公開URLのログイン保護)
-bcrypt==4.1.2
+Authlib==1.9.12  # st.login（Cloudflare Access の OIDC）が使う。1.9.1 より前は署名検証の脆弱性がある
 
 # AI
 google-generativeai==0.8.3
 json-repair==0.30.3  # Geminiが返す壊れたJSONを機械修復するフォールバック用
 
 # Web App
-streamlit==1.32.0
+streamlit==1.56.0  # st.login / st.user に必要。1.52 より前は下限の Authlib とログインが両立しない
 plotly==5.19.0
 
 # Scheduler

@@ -22,7 +22,7 @@ JPXの空売り集計データと業種別空売り比率を取得・分析し�
 | 閲覧 | スマホ/PCブラウザ（Streamlit Cloud） | `localhost:8501` |
 | データ取得 | GitHub Actions が平日自動 | `アプリ起動.bat` から手動ボタン |
 | DB | Supabase(PostgreSQL) | ローカル SQLite（`DATABASE_URL` 未設定時） |
-| ログイン | Cloudflare の本人確認（最長30日） | 認証なし（起動時の合図 `SHORT_RATIO_LOCAL_NO_LOGIN=1` が必要） |
+| ログイン | Cloudflare の本人確認（最長30日） | 認証なし（起動時の合図 `SHORT_RATIO_LOCAL_NO_LOGIN=1` と `--server.address localhost` の両方が必要。ほかの端末からは開けない） |
 
 ---
 
@@ -88,7 +88,7 @@ python -m scripts.fetch_short_ratio --date 2026-05-28  # 特定日のみ
 
 ```powershell
 $env:SHORT_RATIO_LOCAL_NO_LOGIN = "1"
-python -m streamlit run app\streamlit_app.py
+python -m streamlit run app\streamlit_app.py --server.address localhost
 ```
 
 `.env` に `DATABASE_URL` を書くと、ローカルからでも Supabase に接続して本番と同じデータを見られる（書き込みも本番に反映されるので注意）。

@@ -113,6 +113,17 @@ Streamlit の `share` 設定は public のままにする。
 5. 表示された Client ID・Client secret・Configuration endpoint を、Streamlit Cloud の Secrets の `[auth]` に貼る
    （Client secret は作成時の1回しか表示されない）
 
+### ID・パスワード方式からの切り替えと、元に戻すとき
+
+切り替え前のコードは、`[auth]` が無いと**誰にでも開く**。切り替えの前後も、戻すときも、`[auth]` を空にしない。
+
+1. 先に Secrets の `[auth]` へ新しい6項目を**書き足す**。元の `username`・`password_hash` は残す（前のコードはそのまま動く）
+2. 新しいコードを main へ反映し、Reboot してログインを確かめる
+3. 戻すときは main の変更を取り消して Reboot する。元の2項目が残っているので、ID・パスワードで入れる
+4. 安定したら元の2項目を消す。それ以後に戻すときは、先に2項目を書き戻す
+
+`[auth.default]` のような下の階層は作らない（Streamlit がそちらを優先するため、あると開かない）。
+
 - **ログイン状態は最長30日**（Streamlit の固定仕様。使い続けても延長されず、短くも長くもできない）
 - 本人確認の後に元の画面へ戻れずエラーになるときは、Secrets の `redirect_uri` を予備のURLに変えて Reboot する
   （Community Cloud で報告のある不具合への備え。公式の説明は無い）

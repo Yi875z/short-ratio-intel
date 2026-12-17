@@ -21,6 +21,6 @@ echo [停止] このウィンドウを閉じるとアプリが停止します
 echo.
 
 set SHORT_RATIO_LOCAL_NO_LOGIN=1
-python -m streamlit run app\streamlit_app.py
+python -m streamlit run app\streamlit_app.py --server.address localhost
 
 pause

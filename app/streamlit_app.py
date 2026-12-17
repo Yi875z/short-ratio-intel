@@ -7,6 +7,7 @@ app/__pycache__/streamlit_app_original.cpython-311.pyc は削除せず残す。
 from __future__ import annotations
 
 import os
+import time
 import sys
 import zlib
 from collections.abc import Mapping
@@ -129,11 +130,49 @@ _LOGIN_SETTING_KEYS = (
     "redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url", "allowed_email",
 )
 
+_LOGIN_MAX_SECONDS = 30 * 24 * 60 * 60
+
+
+def _is_local_start() -> bool:
+    """手元専用の起動か。合図に加えて、このPCからしか開けない待受であることも求める。"""
+    return (
+        os.getenv(_LOCAL_NO_LOGIN_ENV) == "1"
+        and st.get_option("server.address") in ("localhost", "127.0.0.1")
+    )
+
+
+def _plain_url(value: str):
+    """余分な部品（利用者情報・ポート以外の付け足し）の無いURLだけを返す。読めなければ None。"""
+    try:
+        url = urlsplit(value)
+        url.port  # 不正なポートはここで例外になる
+    except ValueError:  # 例外文に設定値が入るため、画面へ出さずに不備として扱う
+        return None
+    return None if url.username or url.password or url.query or url.fragment else url
+
+
+def _is_redirect_uri(value: str) -> bool:
+    url = _plain_url(value)
+    if url is None or url.path not in ("/oauth2callback", "/~/+/oauth2callback"):
+        return False
+    return bool(url.hostname) and (url.scheme == "https" or (url.scheme, url.hostname) == ("http", "localhost"))
+
+
+def _is_cloudflare_metadata_url(value: str) -> bool:
+    url = _plain_url(value)
+    return (
+        url is not None and url.scheme == "https" and url.port is None
+        and (url.hostname or "").endswith(".cloudflareaccess.com")
+        and url.path.endswith("/.well-known/openid-configuration")
+    )
+
 
 def _login_setting_problems(auth) -> list[str]:
     """ログイン設定の不備を項目名で返す（値は秘密なので画面にもログにも出さない）。"""
     if not isinstance(auth, Mapping):
         return ["[auth]"]
+    # [auth.default] などがあると、Streamlit は下で検査する値ではなくそちらで接続する
+    nested = [f"[auth.{key}]（不要なので消す）" for key, value in auth.items() if isinstance(value, Mapping)]
     values = {key: auth.get(key) for key in _LOGIN_SETTING_KEYS}
     bad = {
         key for key, value in values.items()
@@ -142,33 +181,53 @@ def _login_setting_problems(auth) -> list[str]:
     # 短い署名鍵は推測され、ログイン済みの印を偽造されうる
     if "cookie_secret" not in bad and len(values["cookie_secret"]) < 32:
         bad.add("cookie_secret")
-    if "redirect_uri" not in bad and not values["redirect_uri"].endswith("/oauth2callback"):
+    if "redirect_uri" not in bad and not _is_redirect_uri(values["redirect_uri"]):
         bad.add("redirect_uri")
-    if "server_metadata_url" not in bad:
-        url = urlsplit(values["server_metadata_url"])
-        if url.scheme != "https" or not (url.hostname or "").endswith(".cloudflareaccess.com"):
-            bad.add("server_metadata_url")
-    return [key for key in _LOGIN_SETTING_KEYS if key in bad]
+    if "server_metadata_url" not in bad and not _is_cloudflare_metadata_url(values["server_metadata_url"]):
+        bad.add("server_metadata_url")
+    return [key for key in _LOGIN_SETTING_KEYS if key in bad] + nested
+
+
+def _login_is_current() -> bool:
+    """ログイン済みで、本人確認から30日以内か。
+
+    Cookie の期限は画面を開いた時にしか見られず、開いたままの画面には効かないため、
+    本人確認の発行時刻（iat。無ければログイン自体が成立しない）を操作のたびに確かめる。
+    """
+    issued_at = st.user.get("iat")
+    return (
+        st.user.get("is_logged_in") is True
+        and type(issued_at) in (int, float)
+        and time.time() - issued_at < _LOGIN_MAX_SECONDS
+    )
+
+
+def _is_allowed_user(allowed_email: str) -> bool:
+    email = st.user.get("email")
+    return (
+        isinstance(email, str)
+        and st.user.get("email_verified") not in (False, "false")
+        and email.strip().casefold() == allowed_email.strip().casefold()
+    )
 
 
 def _require_login() -> None:
     """Cloudflare の本人確認を通った、許可済みのメールアドレスだけを通す。
 
     設定が無い・足りないときは開かない。認証なしで通すのは、[auth] が無く、かつ
-    手元の起動で合図の環境変数を付けたときだけ。ログイン状態は Streamlit の仕様で
+    手元専用の起動（_is_local_start）のときだけ。ログイン状態は Streamlit の仕様で
     最長30日（延長されない）。cookie_secret を変えると全端末がログアウトになる。
     """
     try:
         auth = st.secrets["auth"] if "auth" in st.secrets else None
     except Exception:  # secrets ファイルが無い・壊れている
         auth = None
-    if auth is None and os.getenv(_LOCAL_NO_LOGIN_ENV) == "1":
+    if auth is None and _is_local_start():
         return
 
     problems = _login_setting_problems(auth)
-    if not problems and st.user.get("is_logged_in") is True:
-        email = str(st.user.get("email") or "").strip().casefold()
-        if email == auth["allowed_email"].strip().casefold():
+    if not problems and _login_is_current():
+        if _is_allowed_user(auth["allowed_email"]):
             return
         st.title("空売り比率インテリジェンス")
         st.error("このメールアドレスでは閲覧できません。")

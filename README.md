@@ -36,7 +36,7 @@ GitHub Actions（平日19:00 JST）           Streamlit Community Cloud（常時
 # ワンクリック: アプリ起動.bat をダブルクリック（http://localhost:8501 が開く）
 # またはコマンドで:
 $env:SHORT_RATIO_LOCAL_NO_LOGIN = "1"   # 手元だけの合図。無いとログイン設定を求めて開かない
-python -m streamlit run app\streamlit_app.py
+python -m streamlit run app\streamlit_app.py --server.address localhost
 ```
 
 初回は `.env.example` を `.env` にコピーし、`GEMINI_API_KEY` / `TAVILY_API_KEY` を設定する

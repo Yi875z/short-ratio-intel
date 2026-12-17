@@ -2775,6 +2775,13 @@ def _apply_style() -> None:
         div[data-testid="stMetric"] label {
             color: #526070;
         }
+        /* カードの背景は常に白。暗い配色だと文字も白くなり読めないため、明るい配色の色に固定する */
+        div[data-testid="stMetricValue"] {
+            color: #31333f;
+        }
+        div[data-testid="stMetric"] [data-testid="stTooltipIcon"] svg {
+            stroke: rgba(49, 51, 63, 0.6);
+        }
         h1, h2, h3 {
             letter-spacing: 0;
         }

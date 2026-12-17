@@ -86,3 +86,12 @@ def test_osaka_futures_stays_unfetched_for_the_ai_report(monkeypatch):
     monkeypatch.setattr(mq, "_quote_from_instrument", lambda item: Quote(*item, error="x"))
     monkeypatch.setattr(mq, "_fetch_nikkei_vi_quote", lambda: Quote("日経VI", "NKVI", "金利・リスク", "", error="x"))
     assert [q.ok for q in mq.fetch_quotes() if q.ticker == app_module._OSAKA_FUTURES_TICKER] == [False]
+
+
+def test_card_numbers_do_not_follow_the_dark_theme(monkeypatch):
+    """背景を白に固定しているので、数字の色も固定する（暗い配色で白地に白になった）。"""
+    css = []
+    monkeypatch.setattr(app_module.st, "markdown", lambda body, **_: css.append(body))
+    app_module._apply_style()
+    rule = css[0].split('div[data-testid="stMetricValue"] {')[1].split("}")[0]
+    assert "color: #31333f;" in rule

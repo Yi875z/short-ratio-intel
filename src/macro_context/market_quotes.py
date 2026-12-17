@@ -455,7 +455,10 @@ def _insert_nikkei_vi(daily: list[Quote], vi: Quote) -> list[Quote]:
 
 
 def _osaka_futures_unavailable() -> Quote:
-    """日経225先物(大取)は代わりの取得元が無い。黙って消さず、未取得として残す。"""
+    """日経225先物(大取)は代わりの取得元が無い。AIが値を断定しないよう、未取得として残す。
+
+    画面ではカードにせず、注記で伝える（app の _osaka_futures_note）。
+    """
     return Quote(
         "日経225先物(大取)", "OSE-NK225", "日本株", "pt",
         error="取得元なし（2026-12 に nikkei225jp.com の配信が停止）",

@@ -705,6 +705,19 @@ def _short_as_of(as_of: str) -> str:
     return as_of
 
 
+# market_quotes.py のティッカー。一致は tests/test_market_data_cards.py で確かめる
+_OSAKA_FUTURES_TICKER = "OSE-NK225"
+_CME_NIKKEI_TICKER = "NIY=F"
+
+
+def _osaka_futures_note(quotes) -> str:
+    """大取の先物を出していない理由。CME円建が取れているときだけ、そちらを案内する。"""
+    note = "大取の先物は配信停止のため表示していません。"
+    if any(q.ticker == _CME_NIKKEI_TICKER and q.ok for q in quotes):
+        note += "先物の水準は CME円建 を参照してください。"
+    return note
+
+
 def _render_market_data_tab() -> None:
     """日経平均・TOPIX・日経先物・ドル円・主要海外指標の気配を表示する。"""
     st.subheader("🌐 主要金融市場データ")
@@ -738,14 +751,17 @@ def _render_market_data_tab() -> None:
             )
         return
 
+    # 大取の先物は取得元が無い。故障に見えるカードは出さず、下の注記で伝える
+    card_quotes = [q for q in quotes if q.ticker != _OSAKA_FUTURES_TICKER]
+
     # カテゴリ順を維持して metric を並べる
     categories: list[str] = []
-    for q in quotes:
+    for q in card_quotes:
         if q.category not in categories:
             categories.append(q.category)
 
     for category in categories:
-        cat_quotes = [q for q in quotes if q.category == category]
+        cat_quotes = [q for q in card_quotes if q.category == category]
         st.markdown(f"#### {category}")
         cols = st.columns(min(len(cat_quotes), 4))
         for i, q in enumerate(cat_quotes):
@@ -760,12 +776,13 @@ def _render_market_data_tab() -> None:
                 )
                 if q.ok and not has_change:
                     st.caption("前日比は未取得")
+        if category == "日本株":
+            st.caption(_osaka_futures_note(cat_quotes))
 
     st.caption(
         "出所: Yahoo Finance（TOPIXは J-Quants の保存値、日経VIは stock-marketdata.com、"
         "日経平均の欠けた終値も stock-marketdata.com で補完）。各カードの🕒はそのデータ時点"
         "（時刻=日本時間の取引値、日付=現地営業日の終値）。前日比は1つ前の営業日の終値比。先物は限月交代の時期にその価格差を含むことがあります。"
-        "日経225先物(大取)は配信停止により取得元がありません。"
     )
 
     # NT倍率（日経平均 ÷ TOPIX）の推移

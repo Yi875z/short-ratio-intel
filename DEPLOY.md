@@ -105,12 +105,19 @@ Streamlit の `share` 設定は public のままにする。
 
 1. Cloudflare → **Zero Trust** → **Access controls** → **Applications** → **Create new application** → **SaaS application**
 2. Application に名前を入力し、**OIDC** を選んで **Add application**
-3. Scopes は `openid`・`email`・`profile`、Redirect URLs は `https://<アプリ名>.streamlit.app/oauth2callback`
-4. Access policies は既存の **OWNER ONLY** を付ける
+3. Scopes は `openid`・`email`・`profile`、Redirect URLs は次の2つを登録する
+   - `https://<アプリ名>.streamlit.app/oauth2callback`（Secrets の `redirect_uri` にはまずこちらを書く）
+   - `https://<アプリ名>.streamlit.app/~/+/oauth2callback`（予備）
+4. Access policies は既存の **OWNER ONLY** を付ける。セッションの長さを選べる場合は24時間以下にする
+   （長いと、30日後の再ログインが確認コードなしで通る）
 5. 表示された Client ID・Client secret・Configuration endpoint を、Streamlit Cloud の Secrets の `[auth]` に貼る
    （Client secret は作成時の1回しか表示されない）
 
 - **ログイン状態は最長30日**（Streamlit の固定仕様。使い続けても延長されず、短くも長くもできない）
+- 本人確認の後に元の画面へ戻れずエラーになるときは、Secrets の `redirect_uri` を予備のURLに変えて Reboot する
+  （Community Cloud で報告のある不具合への備え。公式の説明は無い）
+- Streamlit の無料枠で非公開にできるアプリは1本だけで、`[auth]` を使うアプリもその1本に数えると公式に書かれている。
+  ほかに非公開アプリがあるときは、設定を入れる前に枠を確認する
 - 端末を紛失したら `cookie_secret` を新しい値に変えて Reboot する。全端末がログアウトになる。
   Cloudflare 側でセッションを切っても、発行済みの30日間のログインは切れない
 

@@ -2816,7 +2816,12 @@ def _apply_style() -> None:
             color: #31333f;
         }
         div[data-testid="stMetric"] [data-testid="stTooltipIcon"] svg {
-            stroke: rgba(49, 51, 63, 0.6);
+            stroke: rgba(49, 51, 63, 0.6) !important;
+        }
+        /* 新しい Streamlit は前日比を淡い色で描く。上げ下げと色の対応（delta_color）は
+           変えずに、白いカードの上で読める濃さまで暗くする */
+        div[data-testid="stMetricDelta"] > * {
+            filter: brightness(0.55);
         }
         h1, h2, h3 {
             letter-spacing: 0;

@@ -139,7 +139,8 @@
     全銘柄日足と上場銘柄一覧から騰落銘柄数を自前で数える。契約プランの可否・算出ルール・
     公表値との差は `docs/data_sources/market_breadth_jquants.md` を正とする。
     **Light では業種別空売り比率API（`/markets/short-ratio`）と業種別指数（`/indices/bars/daily`）が 403**。
-    したがって空売り比率の取得元は今後も JPX 公開PDF が正であり、業種別騰落率は nikkei225jp.com のまま。
+    したがって空売り比率の取得元は今後も JPX 公開PDF が正。業種の騰落率は全銘柄日足から自前計算した値を使う
+    （`sector_flow_features_daily.ret_cap_weighted`。取引カレンダーに欠けがある日は計算しない）。
     このステップは **fail-soft**（失敗してもパイプラインを止めない）。空売り比率の取得0件とは扱いが違う
 - **AIレポートの書き手（2026-10-01〜）: ChatGPT Pro の dots（常駐エージェント）が主、Gemini は補助**:
   Gemini 無料枠は 9/29〜10/1 に約36時間 503 が続き、出力上限・入力量・モデルを変えても安定しなかった。

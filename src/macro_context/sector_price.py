@@ -8,7 +8,7 @@
 
 DB の `sector_flow_features_daily.ret_cap_weighted`。日次パイプラインが J-Quants（Light）の
 全銘柄日足と銘柄一覧から、**前日時価総額加重の業種騰落率**として毎日保存している値。
-前営業日は J-Quants の公式取引カレンダーで決めているので、日付の取り違えが起きない。
+前営業日は J-Quants の公式取引カレンダーで決め、カレンダーに欠けがある日は計算しない。
 
 ⚠️ 東証の業種別株価指数そのものではない（自前計算）。画面とAIにはそう明記する。
 2026-10-19〜12-18 の43営業日・1,419件で公式指数の騰落率と比べ、差は平均0.09pt
@@ -26,6 +26,8 @@ from loguru import logger
 
 from config.sectors import SECTORS_S33
 
+_S33_CODES = frozenset(code for code in SECTORS_S33 if code != "9999")
+
 SOURCE_LABEL = "業種騰落率（J-Quants全銘柄日足からの前日時価総額加重・自前計算。東証の業種別指数そのものではない）"
 
 
@@ -40,7 +42,8 @@ def rows_to_returns(rows: Iterable[dict], target_date: str) -> dict[str, dict]:
             continue
         code = str(row.get("s33_code") or "")
         value = row.get("ret_cap_weighted")
-        if not code or code == "9999" or value is None:
+        # 東証33業種のコードだけを数える（9999 その他・未知のコードで33件に見せかけない）
+        if code not in _S33_CODES or value is None:
             continue
         try:
             change_pct = float(value)
@@ -50,7 +53,7 @@ def rows_to_returns(rows: Iterable[dict], target_date: str) -> dict[str, dict]:
             continue
         results[code] = {
             "s33_code": code,
-            "sector_name": SECTORS_S33.get(code, code),
+            "sector_name": SECTORS_S33[code],
             "change_pct": round(change_pct, 2),
             "as_of": target_date,
             "source": SOURCE_LABEL,

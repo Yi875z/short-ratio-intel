@@ -1923,7 +1923,7 @@ def _render_quadrant_scatter(insight_df: pd.DataFrame) -> None:
     plotted = insight_df.dropna(subset=["change_pct", "dod_change"])
     missing = len(insight_df) - len(plotted)
     if plotted.empty:
-        st.caption("この日の業種騰落率（自前計算）が無いため、4象限マップは表示できません。")
+        st.caption("この日の業種騰落率（自前計算）か空売り比率の前日比が無いため、4象限マップは表示できません。")
         return
 
     fig = px.scatter(
@@ -1954,7 +1954,7 @@ def _render_quadrant_scatter(insight_df: pd.DataFrame) -> None:
         "左下=比率低下×株価下落（売り圧力後退でも買い不在の可能性）。"
         "いずれも可能性であり断定ではありません。"
         "横軸は J-Quants の全銘柄日足から計算した業種騰落率（前日時価総額加重・自前計算）で、東証の業種別指数そのものではありません。"
-        + (f" 騰落率が無く除外: {missing}業種。" if missing else "")
+        + (f" 騰落率か前日比が無く除外: {missing}業種。" if missing else "")
     )
 
 

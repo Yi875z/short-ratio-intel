@@ -66,6 +66,26 @@ def test_rows_to_returns_excludes_other_bucket_and_rounds():
     assert out["3650"]["change_pct"] == pytest.approx(0.76)
 
 
+def test_rows_to_returns_ignores_unknown_codes():
+    """未知のコードで33業種そろったように見せかけない（独立レビュー nit）。"""
+    rows = _rows()[1:] + [{"date": "2026-12-18", "s33_code": "XXXX", "ret_cap_weighted": 1.0}]
+
+    out = rows_to_returns(rows, "2026-12-18")
+
+    assert len(out) == 32
+    assert "XXXX" not in out
+
+
+def test_system_prompt_describes_self_computed_returns():
+    """システム指示が旧取得元（業種別株価指数）の前提を残さない（独立レビュー important）。"""
+    from src.ai_engine.prompt_builder import build_system_prompt
+
+    text = build_system_prompt()
+    assert "自前計算" in text
+    assert "同じ業種の株価指数の前日騰落率" not in text
+    assert "騰落率が入っている限り" in text
+
+
 def test_source_label_says_it_is_not_the_official_index():
     assert "自前計算" in SOURCE_LABEL
     assert "そのものではない" in SOURCE_LABEL

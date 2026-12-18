@@ -249,6 +249,30 @@ def previous_business_day(calendar_rows: Iterable[dict], target_date: str) -> Op
     return previous[-1] if previous else None
 
 
+def calendar_covers(calendar_rows: Iterable[dict], start_date: str, end_date: str) -> bool:
+    """取引カレンダーが start〜end の全暦日を1日も欠かさず含むかを返す。
+
+    J-Quants の取引カレンダーは休場日も含めて毎日1行を返す（2026-12-18 実測）。
+    途中の日が欠けると previous_business_day が1つ前の営業日を飛ばし、2営業日前との差を
+    「前日比」として計算してしまう（騰落の符号が逆になりうる）。欠けがあれば計算しない。
+    """
+    from datetime import date as _date, timedelta as _timedelta
+
+    dates = {str(row.get("Date") or "")[:10] for row in calendar_rows}
+    try:
+        day = _date.fromisoformat(start_date)
+        end = _date.fromisoformat(end_date)
+    except ValueError:
+        return False
+    if day > end:
+        return False
+    while day <= end:
+        if day.isoformat() not in dates:
+            return False
+        day += _timedelta(days=1)
+    return True
+
+
 # ----------------------------------------------------------------------
 # IO（ネットワークに触れる。呼び出し側は fail-soft に扱うこと）
 # ----------------------------------------------------------------------

@@ -241,3 +241,34 @@ def test_前営業日は公式カレンダーで決める():
 
 def test_前営業日が範囲内に無ければNone():
     assert previous_business_day(CALENDAR, "2026-08-27") is None
+
+
+# ------------------------------------------------------------------
+# 取引カレンダーの連続性（2026-12-18）
+# ------------------------------------------------------------------
+def test_calendar_covers_requires_every_day():
+    from src.analyzer.market_breadth import calendar_covers
+
+    rows = [{"Date": d, "HolDiv": "1"} for d in ("2026-12-16", "2026-12-17", "2026-12-18")]
+    assert calendar_covers(rows, "2026-12-16", "2026-12-18")
+    assert not calendar_covers([rows[0], rows[2]], "2026-12-16", "2026-12-18")
+    assert not calendar_covers(rows, "2026-12-15", "2026-12-18")
+
+
+def test_calendar_covers_counts_holidays_as_present():
+    """休場日も行として返る。HolDiv が 0 でも欠けではない。"""
+    from src.analyzer.market_breadth import calendar_covers
+
+    rows = [
+        {"Date": "2026-12-19", "HolDiv": "0"},
+        {"Date": "2026-12-20", "HolDiv": "0"},
+        {"Date": "2026-12-21", "HolDiv": "1"},
+    ]
+    assert calendar_covers(rows, "2026-12-19", "2026-12-21")
+
+
+def test_calendar_covers_rejects_bad_ranges():
+    from src.analyzer.market_breadth import calendar_covers
+
+    assert not calendar_covers([], "2026-12-18", "2026-12-17")
+    assert not calendar_covers([], "bad", "2026-12-18")

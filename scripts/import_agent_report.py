@@ -72,14 +72,23 @@ def validate_agent_report(raw_text: str, report_date: str, input_text: str = "")
     return report, markdown, lint, quality
 
 
+_DATA_HEADING = "## 2. データ"
+_FORMAT_HEADING = "## 3. 出力形式"
+
+
 def material_problem_for(input_text: str, report_date: str) -> str:
     """材料が照合に使えないときの理由を返す。使えるなら空文字。"""
     if not (input_text or "").strip():
         return "無いか空の"
-    if INPUT_END_MARKER not in input_text:
-        return "途中で切れている（終わりの印が無い）"
+    if not input_text.rstrip().endswith(INPUT_END_MARKER):
+        return "途中で切れている（終わりの印が末尾に無い）"
     if f"材料 {report_date}" not in input_text.split("\n", 1)[0]:
         return "別の日付のものである"
+    # 見出しと終わりの印だけの材料では照合できない。データ節（agent_bundle が必ず入れる）の中身を見る
+    # 見出し行の残り（「（日付 時点・システムが計算済み）」）は中身に数えない
+    data = input_text.partition(_DATA_HEADING)[2].partition("\n")[2].partition(_FORMAT_HEADING)[0]
+    if not data.strip():
+        return "データ節が無いか空の"
     return ""
 
 

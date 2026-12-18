@@ -73,14 +73,28 @@ def test_overwriting_a_report_records_the_new_writer(tmp_path, monkeypatch):
 def _material(day: str, complete: bool = True) -> str:
     from src.ai_engine.agent_bundle import INPUT_END_MARKER
 
-    body = f"# 空売り比率レポート 材料 {day}\n\n【東証全体の空売り比率】: 40.51%\n"
+    body = (
+        f"# 空売り比率レポート 材料 {day}\n\n## 1. 指示（分析の規則）\n\n規則\n\n"
+        f"## 2. データ（{day} 時点・システムが計算済み）\n\n【東証全体の空売り比率】: 40.51%\n\n"
+        "## 3. 出力形式（JSON Schema）\n\n{}\n"
+    )
     return body + (f"\n{INPUT_END_MARKER}\n" if complete else "")
+
+
+def _end_marker() -> str:
+    from src.ai_engine.agent_bundle import INPUT_END_MARKER
+
+    return INPUT_END_MARKER
 
 
 @pytest.mark.parametrize("material", [
     None, "", "   \n",
     _material("2026-12-18", complete=False),  # 途中で切れている（独立再レビュー R-3）
     _material("2026-12-17"),                  # 別の日の材料
+    # 見出しと終わりの印だけ・終わりの印が途中にあるだけ（最終再レビュー RR-5）
+    f"# 空売り比率レポート 材料 2026-12-18\n\n{_end_marker()}\n",
+    _material("2026-12-18").replace("40.51%", f"{_end_marker()}") + "（ここで切れた",
+    _material("2026-12-18").replace("【東証全体の空売り比率】: 40.51%", ""),
 ])
 def test_drive_import_without_material_is_not_saved(monkeypatch, material):
     """材料が無いと市場データを照合できないので保存しない（独立再レビュー 2026-12-18 F-2）。"""
@@ -113,3 +127,14 @@ def test_drive_import_with_material_is_saved(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["import_agent_report.py", "--from-drive", "--date", "2026-12-18"])
     assert mod.main() == 0
     assert [a[0] for a in saved] == ["2026-12-18"]
+
+
+def test_material_check_matches_the_bundle_headings():
+    """材料の検査が見る見出しは、agent_bundle が実際に書く見出しと同じであること。"""
+    import inspect
+
+    import scripts.import_agent_report as mod
+    from src.ai_engine import agent_bundle
+
+    source = inspect.getsource(agent_bundle)
+    assert mod._DATA_HEADING in source and mod._FORMAT_HEADING in source

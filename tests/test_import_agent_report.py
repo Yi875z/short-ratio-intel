@@ -68,3 +68,37 @@ def test_overwriting_a_report_records_the_new_writer(tmp_path, monkeypatch):
     assert saved.model_used == "chatgpt-dots"
     assert saved.macro_context == "dots の背景"
     assert saved.report_markdown == "# dots"
+
+
+@pytest.mark.parametrize("material", [None, "", "   \n"])
+def test_drive_import_without_material_is_not_saved(monkeypatch, material):
+    """材料が無いと市場データを照合できないので保存しない（独立再レビュー 2026-12-18 F-2）。"""
+    import sys
+
+    import scripts.import_agent_report as mod
+    from src.storage import drive_exchange
+
+    saved = []
+    monkeypatch.setattr(drive_exchange, "fetch_agent_output", lambda day: _report())
+    monkeypatch.setattr(drive_exchange, "ensure_agent_folders", lambda: type("F", (), {"inputs": "x"})())
+    monkeypatch.setattr(drive_exchange, "download_text", lambda *_: material)
+    monkeypatch.setattr(mod, "save_ai_report", lambda *a, **k: saved.append(a))
+    monkeypatch.setattr(sys, "argv", ["import_agent_report.py", "--from-drive", "--date", "2026-12-18"])
+    assert mod.main() == 1
+    assert saved == []
+
+
+def test_drive_import_with_material_is_saved(monkeypatch):
+    import sys
+
+    import scripts.import_agent_report as mod
+    from src.storage import drive_exchange
+
+    saved = []
+    monkeypatch.setattr(drive_exchange, "fetch_agent_output", lambda day: _report())
+    monkeypatch.setattr(drive_exchange, "ensure_agent_folders", lambda: type("F", (), {"inputs": "x"})())
+    monkeypatch.setattr(drive_exchange, "download_text", lambda *_: "【東証全体の空売り比率】: 40.51%")
+    monkeypatch.setattr(mod, "save_ai_report", lambda *a, **k: saved.append(a))
+    monkeypatch.setattr(sys, "argv", ["import_agent_report.py", "--from-drive", "--date", "2026-12-18"])
+    assert mod.main() == 0
+    assert [a[0] for a in saved] == ["2026-12-18"]

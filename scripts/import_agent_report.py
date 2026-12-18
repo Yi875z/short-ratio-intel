@@ -105,6 +105,12 @@ def main() -> int:
             parser.error("--file と --date を指定するか、--from-drive を使う")
         raw = Path(args.file).read_text(encoding="utf-8-sig")
         input_text = Path(args.input).read_text(encoding="utf-8") if args.input else ""
+    if not input_text.strip() and not args.dry_run:
+        # 材料が無いと「入力にない市場データ」を照合できず、品質採点からも消える
+        # （保存後の再評価は入力なしで採点しない仕様のため）。照合できないまま載せない。
+        # 独立再レビュー 2026-12-18 F-2。
+        logger.error(f"{args.date} の材料（エージェントに渡した入力）が無いか空のため保存しない")
+        return 1
     try:
         report, markdown, lint, quality = validate_agent_report(raw, args.date, input_text)
     except AgentReportRejected as exc:

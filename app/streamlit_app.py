@@ -2559,6 +2559,10 @@ def _render_report_quality_panel(stored_report, today_summary: dict) -> None:
         cols[1].metric("スコア", f"{quality.score_pct:.1f}%")
         cols[2].metric("重大", quality.high_count)
         cols[3].metric("要確認", len(quality.failed_items))
+        st.caption(
+            "市場データ（指数・為替・金利など）が生成時の入力にあったかは、入力を保存していないため"
+            "この画面では照合していません（今の値で代用すると生成時と食い違うため）。"
+        )
 
         if failed_rows:
             st.dataframe(_ja_frame(pd.DataFrame(failed_rows)), hide_index=True, use_container_width=True)

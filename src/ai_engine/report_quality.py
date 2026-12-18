@@ -292,6 +292,10 @@ REQUIRED_JSON_LIST_FIELDS = [
 ]
 
 
+# 生成時の入力と照合して初めて判定できる検査。入力が無い評価では採点しない。
+UNVERIFIABLE_WITHOUT_INPUT = "unverified_market_data"
+
+
 def evaluate_report_quality(
     markdown: str,
     report_json: str | None = "",
@@ -331,6 +335,11 @@ def evaluate_report_quality(
             ))
 
     for issue in lint_report_markdown(markdown, input_text=input_text):
+        # 生成時の入力が無いと、実在した市場データまで「入力にない」と判定してしまう。
+        # 保存後の画面・品質履歴・再生成の改善メモは入力を持たないので、照合できないものは採点しない
+        # （独立レビュー 2026-12-18 B-1。今の市場データで代用すると生成時と食い違うので使わない）。
+        if not input_text and issue.code == UNVERIFIABLE_WITHOUT_INPUT:
+            continue
         items.append(ReportQualityItem(
             category="表現lint",
             check_name=issue.code,

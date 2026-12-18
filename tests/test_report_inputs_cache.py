@@ -67,3 +67,16 @@ def test_history_failure_is_not_cached(calls):
     app_module._load_report_inputs("2026-12-18")
     # 失敗時は cached(1) + 代わりの読込(1)、回復後に cached(1)、その次は使い回し
     assert calls["compute"] == 3
+
+
+def test_jobs_that_change_data_also_drop_the_90_day_history(monkeypatch):
+    """取得・判定・生成のあとは、内側の90日履歴も読み直させる（独立再レビュー 2026-12-18 F-4）。"""
+    cleared = []
+    history = lambda *_a, **_k: None  # noqa: E731
+    history.clear = lambda: cleared.append(True)
+    monkeypatch.setattr(app_module, "_cached_sector_history", history)
+    with app_module._exclusive_job():
+        pass
+    with app_module._exclusive_job(changes_quality=False):
+        pass
+    assert cleared == [True]

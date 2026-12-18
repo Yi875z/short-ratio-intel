@@ -24,4 +24,6 @@ def test_sector_average_states_the_real_number_of_sectors():
     assert "取得できた30業種の単純平均" in line and "3業種は欠測" in line and "33業種の単純平均" not in line
     line = pb._market_ratio_line({"market_ratio": 41.2, "market_source": "sector_average"})
     assert "業種数は未確認" in line
+    line = pb._market_ratio_line({"market_ratio": 41.2, "market_source": "sector_average", "sector_count": 34})
+    assert "データの異常の可能性" in line and "33業種の単純平均" not in line  # 再レビュー R5-8
     assert "【東証全体の空売り比率】: 41.2%" not in line

@@ -143,19 +143,47 @@ SHORT_COVER_HEDGES = ["候補", "可能性", "推測", "かもしれ", "とは�
 
 # 予定・季節だけを根拠に、特定の主体の売買を断定した文（需給観測は OBSERVATION_ONLY）。
 # 海外投資家・海外勢は JPX 投資部門別の実集計があるので対象外（鮮度は別の lint が見る）。
-# 判定は文（。区切り）ごと。同じ行の別の文にある「保留」等で見逃さない。読点・目的語を挟む文も拾う。
-ENTITY_FLOW_ASSERTION = re.compile(
-    r"(ヘッジファンド|HF|CTA|年金|GPIF|投資銀行|ディーラー|プライムブローカー|マルチマネジャー)"
-    r"[^。]{0,4}(が|は)[^。]{0,14}?"
-    r"(売った|買った|売却した|売却している|売り越した|売り越している|売り越し|買い越した|買い越している|買い越し"
-    r"|買い戻した|買い戻している|手仕舞った|売りを出した|売りを出している|買いを入れた|売っている|買っている"
-    r"|売り込んだ|売り浴びせた|売りに動いた|買いに動いた)"
+# 判定は「主体ごとの主張」単位。文（。）の中で、主体から売買の述語までを1つの主張とみなし、
+# 逆接（だが・一方）や別の主体をまたいだら別の主張として扱う。保留・否定は、その主張の範囲
+# （主体〜述語〜次の読点まで）だけで確かめる。正規表現の足し引きで見逃しと誤検知が
+# 入れ替わった（2026-12-18 の独立レビュー2回）ため、関数で範囲を区切る。
+ENTITY_FLOW_SUBJECTS = re.compile(
+    r"ヘッジファンド|HF|CTA|年金|GPIF|投資銀行|ディーラー|プライムブローカー|マルチマネジャー"
 )
-# 主張を弱める語・否定（その文の中にあれば断定ではない）
+_ENTITY_GAP = r"(?:(?!だが|けれど|一方|ものの|が、|海外勢|海外投資家|個人|事業法人|信託|" + \
+    ENTITY_FLOW_SUBJECTS.pattern + r")[^。])"
+ENTITY_FLOW_CLAIM = re.compile(
+    r"(?:" + ENTITY_FLOW_SUBJECTS.pattern + r")" + _ENTITY_GAP + r"{0,8}?(?:が|は)" + _ENTITY_GAP + r"{0,14}?"
+    r"(売却し|売り越し|買い越し|買い戻し|手仕舞っ|売りを出し|買いを入れ|売り込ん|売り浴びせ|売りに動い|買いに動い"
+    r"|売った|買った|売っている|買っている)"
+)
+# 主張を弱める語（主張の範囲にあれば断定ではない）。肯定の「断定できる」は含めない。
 ENTITY_FLOW_HEDGES = SHORT_COVER_HEDGES + [
-    "推定", "保留", "仮説", "観点", "証拠", "とは限らない", "断定でき", "断定しない", "か不明", "かは不明",
-    "未確認", "か否か", "かどうか",
+    "推定", "保留", "仮説", "とは限らない", "断定できない", "断定できず", "断定できません", "断定しない",
+    "か不明", "かは不明", "未確認", "か否か", "かどうか",
 ]
+# 述語の直後に続く否定（売り越していない・買い越しに転じていない 等）
+ENTITY_FLOW_NEGATIONS = ("ていない", "てない", "ていません", "なかった", "ません", "ず、", "ずに")
+
+
+def _entity_flow_assertions(text: str) -> list[str]:
+    """保留・否定の付いていない「主体の売買」の主張を返す。"""
+    found: list[str] = []
+    for sentence in text.split("。"):
+        for subject in ENTITY_FLOW_SUBJECTS.finditer(sentence):
+            m = ENTITY_FLOW_CLAIM.match(sentence, subject.start())
+            if not m:
+                continue
+            rest = sentence[m.end():]
+            tail = rest.split("、", 1)[0]
+            scope = sentence[subject.start():m.end()] + tail
+            negated = (
+                any(n in tail for n in ENTITY_FLOW_NEGATIONS) or tail.startswith(("ず", "ない"))
+            ) and "違いない" not in tail
+            if negated or any(h in scope for h in ENTITY_FLOW_HEDGES):
+                continue
+            found.append(scope)
+    return found
 
 # 投資主体別データに【鮮度注意】が付いた日に、それを裏付けとして使った文。
 STALE_FLOW_MARKER = "【鮮度注意】"
@@ -286,11 +314,7 @@ def _lint_lines(markdown: str, input_text: str) -> list[ReportLintIssue]:
                 line=stripped,
             ))
 
-        if not in_checklist and any(
-            ENTITY_FLOW_ASSERTION.search(sentence)
-            and not any(h in sentence for h in ENTITY_FLOW_HEDGES)
-            for sentence in stripped.split("。")
-        ):
+        if not in_checklist and _entity_flow_assertions(stripped):
             issues.append(ReportLintIssue(
                 severity="medium",
                 code="entity_flow_asserted",

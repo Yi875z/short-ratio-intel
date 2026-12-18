@@ -140,3 +140,34 @@ def test_missing_month_rule_keeps_screen_and_prompt_working(monkeypatch):
     block = mod.build_observation_prompt_block("2026-10-15")
     assert "未登録" in block
     assert any("10月" in i.message for i in check_observation_rules(date(2026, 10, 15)))
+
+
+ENTITY_FLOW_FLAGGED = [
+    "年末なのでHFが売った。年金は保留。",
+    "CTAが先物を売り越している。",
+    "ヘッジファンドは、先物を売った。",
+    "年金が買ったと断定できる。",
+    "ヘッジファンドの一部投資家が売った。",
+    "HFは保留だが、CTAが売った。",
+    "年金が売ったに違いない。",
+]
+ENTITY_FLOW_ALLOWED = [
+    "年金が買ったとは限らない。",
+    "年金が買ったとは断定できない。",
+    "年金は売り越していない。",
+    "年金は買い越しに転じていない。",
+    "年金の買いは不明だが、海外勢は売り越した。",
+    "年金の買い需要が意識された",
+    "海外投資家は売り越した",
+    "HFの売りか個人の売りかは不明",
+    "HFが売ったかどうかは未確認。",
+    "年金の配分の戻しは買い方向にもなり得る",
+]
+
+
+def test_lint_entity_flow_second_review_cases():
+    """2回目の独立レビュー（2026-12-18）の見逃し・誤検知の例。主張ごとに保留・否定を判定する。"""
+    for text in ENTITY_FLOW_FLAGGED:
+        assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+    for text in ENTITY_FLOW_ALLOWED:
+        assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text

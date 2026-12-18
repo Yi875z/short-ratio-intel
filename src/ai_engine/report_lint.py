@@ -158,12 +158,12 @@ _OTHER_ENTITIES = (
     r"海外勢|海外投資家|外国人|個人|事業法人|証券自己|自己|信託|投信|投資信託|生保|損保|銀行"
 )
 _ENTITY_BOUNDARY = re.compile(
-    r"(?:" + ENTITY_FLOW_SUBJECTS.pattern + "|" + _OTHER_ENTITIES + r")"
-    r"(?:（[^）]{0,40}）|[^。、をでに（）]){0,8}?(?:が|は)"
+    r"(?:" + ENTITY_FLOW_SUBJECTS.pattern + "|" + _OTHER_ENTITIES + r")(?!株|セクター|業種|向け)"
+    r"(?:（[^）]{0,40}）|[^。、をでに（）]){0,8}?(?:が|は|も)"
 )
 # 主体の直後の助詞（説明の括弧書きは長さに数えない）
 _ENTITY_HEAD = re.compile(
-    r"(?:" + ENTITY_FLOW_SUBJECTS.pattern + r")(?:（[^）]{0,40}）|[^。（）]){0,8}?(?:が|は)"
+    r"(?:" + ENTITY_FLOW_SUBJECTS.pattern + r")(?:（[^）]{0,40}）|[^。（）]){0,8}?(?:が|は|も)"
 )
 _E = r"(?:た|て|ず|な(?:い|かった)|ませ(?:ん|んでした)|ま(?:す|した)|(?=、))"
 ENTITY_FLOW_PREDICATE = re.compile(
@@ -176,10 +176,14 @@ ENTITY_FLOW_PREDICATE = re.compile(
 _TE_NEGATION = re.compile(r"(?:は|も)?(?:い(?:な|ませ|ず)|おら[ずぬん]|おりませ|な[いかく])")
 # 述語の後ろで保留語を探す範囲の終わり（読点・中黒・逆接）
 _CLAUSE_BREAK = re.compile(r"[、・，,]|だが|けれど|一方|ものの|しかし|ただし")
+# 引用（〜と報じられた・〜との情報が、まだ未確認）の場合の終わり。名詞＋「が、」では切らず、
+# 用言＋「が、」（報じられたが、）と逆接で切る。
+_QUOTE_BREAK = re.compile(r"[・]|だが|けれど|一方|ものの|しかし|ただし|(?<=[たいるだ])が、")
 # 主張を弱める語。肯定の「断定できる」、伝聞の「報じられた」は含めない。
 ENTITY_FLOW_HEDGES = SHORT_COVER_HEDGES + [
     "推定", "保留", "仮説", "とは限らない", "断定できない", "断定できず", "断定できません", "断定しない",
     "か不明", "かは不明", "未確認", "か否か", "かどうか", "とみられ", "模様", "との見方",
+    "とは考えにくい", "確証はない", "確証がない",
 ]
 
 
@@ -192,14 +196,19 @@ def _predicate_negated(sentence: str, m: re.Match) -> bool:
     return False
 
 
-def _predicate_hedged(sentence: str, start: int, m: re.Match, span_end: int) -> bool:
-    before = sentence[start:m.start()]
-    if any(h in before for h in ENTITY_FLOW_HEDGES):
+def _predicate_hedged(
+    sentence: str, head_text: str, head_end: int, m: re.Match, span_end: int
+) -> bool:
+    # 述語より前は「主体そのものの保留」（HFは推定だが、…・CTA（推定）が）だけを見る。主体の助詞の直後の短い範囲に限り、
+    # 前の売買に付いた「可能性」や別の事柄の「未確認」は次の述語へ持ち越さない。
+    lead = sentence[head_end:min(head_end + 6, m.start())]
+    cut = _CLAUSE_BREAK.search(lead)
+    lead = head_text + (lead[:cut.start()] if cut else lead)
+    if any(h in lead for h in ENTITY_FLOW_HEDGES):
         return True
     rest = sentence[m.end():span_end]
-    if not rest.startswith(("と", "か")):
-        cut = _CLAUSE_BREAK.search(rest)
-        rest = rest[:cut.start()] if cut else rest
+    cut = (_QUOTE_BREAK if rest.startswith(("と", "か")) else _CLAUSE_BREAK).search(rest)
+    rest = rest[:cut.start()] if cut else rest
     return any(h in m.group(0) + rest for h in ENTITY_FLOW_HEDGES)
 
 
@@ -216,7 +225,7 @@ def _entity_flow_assertions(text: str) -> list[str]:
             for m in ENTITY_FLOW_PREDICATE.finditer(sentence, head.end(), span_end):
                 if _predicate_negated(sentence, m):
                     continue
-                if _predicate_hedged(sentence, subject.start(), m, span_end):
+                if _predicate_hedged(sentence, head.group(0), head.end(), m, span_end):
                     continue
                 found.append(sentence[subject.start():span_end])
                 break

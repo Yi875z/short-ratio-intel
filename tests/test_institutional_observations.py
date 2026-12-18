@@ -238,3 +238,28 @@ def test_lint_entity_flow_fourth_review_cases():
         assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
     for text in ENTITY_FLOW_ALLOWED_4TH:
         assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+
+
+ENTITY_FLOW_FLAGGED_5TH = [
+    "HFは現物を売った可能性があるが、先物は買った。",
+    "HFは先物を売ったかもしれないが、現物は買った。",
+    "CTAは前日の動きが未確認だが、今日は先物を売った。",
+    "年金が買ったと報じられたが、規模は未確認だ。",
+    "年金は銀行株が下げた局面で先物を買った。",
+    "HFも先物を売った。",
+]
+ENTITY_FLOW_ALLOWED_5TH = [
+    "年金は様子見で、海外勢も先物を売った。",
+    "年金は様子見で、海外投資家も先物を売った。",
+    "年金が買ったとは考えにくい。",
+    "HFは先物を売ったという確証はない。",
+    "HFは売ったとの情報が、まだ未確認だ。",
+]
+
+
+def test_lint_entity_flow_fifth_review_cases():
+    """5回目の独立レビュー（2026-12-18）の例。前の売買の保留語は次の述語へ持ち越さない。"""
+    for text in ENTITY_FLOW_FLAGGED_5TH:
+        assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+    for text in ENTITY_FLOW_ALLOWED_5TH:
+        assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text

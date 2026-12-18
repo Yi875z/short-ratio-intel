@@ -101,23 +101,26 @@ CHECKLIST_SECTION_MARKERS = [
 # 空売り比率は日次フロー。残高・建玉の語彙で書くと「売りが溜まっている」と誤読させる。
 # （例:「価格規制ありの残高が高水準で残っており」）
 BALANCE_TERMS = ["残高", "建玉"]
-# 否定・注意書きの文脈なら許す（冒頭注記「空売り残高・建玉ではありません」等）。
-BALANCE_NEGATION_MARKERS = [
-    "ではありません", "ではない", "と表現しない", "とは表現しない",
-    "誤解", "混同", "と読まない", "とは異なる",
-    # 「建玉の解消は識別できない」「残高の減少と誤認しやすい」は、まさに守らせたい注意書き
-    # （独立レビュー 2026-12-18 B-2: 12/17・12/18 の正しい記述を high で誤検知していた）
-    "識別できない", "判別できない", "分からない", "わからない", "読み取れない", "誤認",
+# 2026-12-18 に判定の考え方を変えた（独立再レビュー R-1・R-2）。それまでは「否定・注意の語が同じ文・節に
+# あれば許す」だったため、別の主張に付いた否定語で断定を見逃し、逆に注意書きを誤検知していた。
+# いまは「残高・建玉が増えた・減った・残っている」と状態や変化を述べた部分だけを見て、
+# その述語が打ち消されていなければ検出する。
+BALANCE_PREDICATES = [
+    "減少", "増加", "増減", "変化", "解消", "積み上", "積み増", "膨ら", "溜ま", "残って", "残存",
+    "水準", "減った", "増えた", "減って", "増えて", "縮小", "拡大", "買い戻され", "完了", "一巡",
 ]
+# 述語の直後でその述語を打ち消す言い方（「建玉の解消は識別できない」「残高の増減を断定できない」）
+BALANCE_PREDICATE_NEGATIONS = [
+    "できない", "不能", "分からない", "わからない", "読み取れない", "ではない", "ではありません",
+    "とは言えない", "とは限らない", "未確認", "要確認", "確認が必要", "と読まない", "と表現しない",
+]
+# 「…」を誤った見方として引用している（「『空売り残高の減少』と誤認しやすい」）
+BALANCE_MISREADING_VERBS = ["誤認", "誤解", "読み違", "短絡", "混同", "と読まない", "がち"]
 # 空売りフローを「残高」と言い換えたときだけ検出する。信用残・貸借・空売り残高報告・
-# オプションの建玉残高は実在するポジション側のデータ名で、むしろ見に行くべきもの
+# オプションの建玉残高・預金残高は実在する別のデータ名で、むしろ見に行くべきもの
 # （独立レビュー 2026-09-30 #5: 「信用取引残高」「Strike別建玉残高」を high で誤検知していた）。
 BALANCE_FLOW_SUBJECTS = ["空売り", "価格規制", "ショート", "売り方"]
-BALANCE_ALLOWED_DATA_NAMES = ["信用", "貸借", "残高報告", "0.5%", "Strike", "オプション", "先物"]
-# 「空売り残高が未確認」「残高データによる確認」のように、別データとして確認を求める文脈は正しい使い方
-# （ChatGPT 生成の検証 2026-10-01 で誤検知した）。
-# 裸の「確認」は「空売り残高が減少した。翌日も確認する」まで通してしまうので、確認を求める言い方に限る。
-BALANCE_ALLOWED_CONTEXT = ["未確認", "要確認", "確認が必要", "確認できない", "残高データ", "データ"]
+BALANCE_ALLOWED_DATA_NAMES = ["信用", "貸借", "残高報告", "0.5%", "Strike", "オプション", "先物", "預金"]
 
 # 誇張。機械判定が NEUTRAL・確信度 low の日に「ベアからブルへ完全に反転」「流動性津波」と書いていた。
 HYPERBOLE_TERMS = ["完全に", "壊滅", "歴史的", "津波", "確実に", "間違いなく", "必至"]
@@ -245,12 +248,7 @@ EVIDENCE_TERMS = ["裏付け", "整合的", "一致している", "確認でき�
 
 
 def _clauses(line: str) -> list[str]:
-    """1行を節（句点・読点の区切り）に分ける。かぎ括弧の中では区切らない。
-
-    否定・注意書きの言い方は、その語と同じ節にあるときだけ断定を打ち消す。
-    「空売り残高は減少したが、その原因は分からない。」の「分からない」で前の節の断定を
-    見逃さないため（独立再レビュー 2026-12-18 F-1）。
-    """
+    """1行を節（句点・読点の区切り）に分ける。かぎ括弧の中では区切らない。"""
     clauses, current, depth = [], "", 0
     for char in line:
         current += char
@@ -265,18 +263,50 @@ def _clauses(line: str) -> list[str]:
     return [clause for clause in clauses if clause.strip()]
 
 
-def _balance_misuse(line: str, clause: str, term: str) -> bool:
-    """日次フローを残高・建玉の語彙で書いた節か（否定・注意書き・別データの話は除く）。
+_SENTENCE_END = re.compile(r"(?<=[。！？])")
+# 述語を見る範囲の終わり。読点・括弧・接続の「〜したが」で区切る（後ろの別の主張の否定語を拾わない）
+_PREDICATE_SPAN_END = re.compile(r"[、，「」『』（）()]|(?<=[たるいだ])が")
+_QUOTED = re.compile(r"[「『]([^」』]*)[」』]")
 
-    空売りの話かどうかは行で見る（「空売り比率が低下した。残高も減少した。」の後半を逃さない）。
+
+def _balance_spans(sentence: str, term: str):
+    """文の中の term の出現ごとに、述語を見る範囲を返す。誤った見方として引用された部分は飛ばす。"""
+    quoted_ranges = []
+    for match in _QUOTED.finditer(sentence):
+        after = sentence[match.end():match.end() + 12]
+        if after.startswith("と") and any(v in after for v in BALANCE_MISREADING_VERBS):
+            quoted_ranges.append((match.start(), match.end()))
+    start = 0
+    while (index := sentence.find(term, start)) >= 0:
+        start = index + len(term)
+        if any(a <= index < b for a, b in quoted_ranges):
+            continue
+        rest = sentence[index:]
+        cut = _PREDICATE_SPAN_END.search(rest, len(term))
+        yield rest[: cut.start()] if cut else rest
+
+
+def _balance_misuse(line: str, sentence: str, term: str) -> bool:
+    """日次フローを残高・建玉の状態や変化として述べた文か。
+
+    空売りの話かどうかは同じ文で見る。前の文を受ける「残高も」「建玉も」だけは行で見る
+    （「空売り比率が低下した。残高も減少した。」を逃さず、「銀行預金残高は増加した」は拾わない）。
     """
-    return (
-        term in clause
-        and any(s in line for s in BALANCE_FLOW_SUBJECTS)
-        and not any(a in clause for a in BALANCE_ALLOWED_DATA_NAMES)
-        and not any(c in clause for c in BALANCE_ALLOWED_CONTEXT)
-        and not any(m in clause for m in BALANCE_NEGATION_MARKERS)
+    if term not in sentence or any(a in sentence for a in BALANCE_ALLOWED_DATA_NAMES):
+        return False
+    about_short_selling = any(s in sentence for s in BALANCE_FLOW_SUBJECTS) or (
+        f"{term}も" in sentence and any(s in line for s in BALANCE_FLOW_SUBJECTS)
     )
+    if not about_short_selling:
+        return False
+    for span in _balance_spans(sentence, term):
+        predicate = next((p for p in BALANCE_PREDICATES if p in span), None)
+        if predicate is None:
+            continue
+        after = span[span.index(predicate):]
+        if not any(n in after for n in BALANCE_PREDICATE_NEGATIONS):
+            return True
+    return False
 
 
 def lint_report_markdown(
@@ -365,7 +395,7 @@ def _lint_lines(markdown: str, input_text: str) -> list[ReportLintIssue]:
 
         for term in BALANCE_TERMS:
             if not in_checklist and any(
-                _balance_misuse(stripped, clause, term) for clause in _clauses(stripped)
+                _balance_misuse(stripped, sentence, term) for sentence in _SENTENCE_END.split(stripped)
             ):
                 issues.append(ReportLintIssue(
                     severity="high",

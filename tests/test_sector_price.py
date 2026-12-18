@@ -196,3 +196,12 @@ def test_出力スキーマは象限の無い業種の選択肢を持つ():
     description = SectorAnalysis.model_json_schema()["properties"]["quadrant"]["description"]
     assert "前日比未取得・横ばい" in description
     assert "株価未取得" in description
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_有限でない騰落率は使わない(value):
+    """「株価+inf%」をAIへ渡し、33件そろったと見なさない（独立レビュー7）。"""
+    from src.macro_context.sector_price import rows_to_returns
+
+    rows = [{"date": "2026-12-18", "s33_code": "3650", "ret_cap_weighted": value}]
+    assert rows_to_returns(rows, "2026-12-18") == {}

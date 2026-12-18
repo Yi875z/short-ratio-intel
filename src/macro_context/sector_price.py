@@ -20,6 +20,7 @@ DB の `sector_flow_features_daily.ret_cap_weighted`。日次パイプライン�
 
 ⚠️ 取得できないときは空を返す（fail-soft）。0や前日値で埋めない。
 """
+import math
 from typing import Iterable, Optional
 
 from loguru import logger
@@ -49,7 +50,7 @@ def rows_to_returns(rows: Iterable[dict], target_date: str) -> dict[str, dict]:
             change_pct = float(value)
         except (TypeError, ValueError):
             continue
-        if change_pct != change_pct:  # NaN
+        if not math.isfinite(change_pct):  # NaN・±inf は値として使わない
             continue
         results[code] = {
             "s33_code": code,

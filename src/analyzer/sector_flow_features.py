@@ -54,7 +54,7 @@ DEFAULT_TOP_N = 10
 # 大型株の終値が欠けたまま残りで加重すると、業種の符号が逆になりうる（独立レビュー6）。
 # 2026-12-18 実測では全33業種で 99.2% 以上。
 MIN_CAP_COVERAGE = 0.95
-# 騰落率はあるのに前日時価総額が無い銘柄が、業種の売買代金に占める割合の上限。
+# 時価総額がどちらの日にも無い銘柄が、業種の売買代金に占める割合の上限。
 # 時価総額が無いと大きさが分からないので売買代金で代わりに見る。件数で見ると、7銘柄の空運業で
 # 小型2銘柄（売買代金0.3%未満）に時価総額が無いだけで止まってしまう（2026-12-17・18 実測）。
 MAX_MISSING_CAP_TURNOVER_SHARE = 0.05
@@ -70,6 +70,11 @@ class _Constituent:
     ret: Optional[float] = None                 # AdjC ベースの前日比（比率）
     turnover: Optional[float] = None            # Va（円）
     prev_market_cap: Optional[float] = None     # 前日の時価総額（百万円）
+    # 代表性の確認に使う大きさ。前日の時価総額、無ければ当日の時価総額。
+    size_cap: Optional[float] = None
+    # 時価総額がどちらの日にも無いときの大きさの代わり（当日、無ければ前日の売買代金）。
+    size_turnover: Optional[float] = None
+    has_row: bool = False                       # 当日か前日に足がある（売買されている銘柄）
     above_vwap: Optional[bool] = None           # C > Va/Vo
     close_location: Optional[float] = None      # (C-L)/(H-L)
     close_above_open: Optional[bool] = None     # C > O
@@ -170,6 +175,16 @@ def _build_constituent(
     code: str, today_row: Optional[dict], prev_row: Optional[dict]
 ) -> _Constituent:
     member = _Constituent(code=code)
+    # 大きさは当日の足の有無より先に決める。当日の足が丸ごと欠けた大型株を
+    # 代表性の分母から落とすと、残りの銘柄だけで95%を満たしてしまう（独立レビュー7）。
+    member.has_row = bool(today_row or prev_row)
+    prev_cap = _as_float(prev_row.get("MktCap")) if prev_row else None
+    today_cap = _as_float(today_row.get("MktCap")) if today_row else None
+    member.size_cap = prev_cap or today_cap
+    member.size_turnover = (
+        (_as_float(today_row.get("Va")) if today_row else None)
+        or (_as_float(prev_row.get("Va")) if prev_row else None)
+    )
     if not today_row:
         return member
 
@@ -209,15 +224,23 @@ def _build_constituent(
 
 def _cap_weight_is_reliable(members: list[_Constituent], compared: list[_Constituent]) -> bool:
     """時価総額加重の騰落率が業種を代表しているか（比べられた銘柄が時価総額の大半を占めるか）。"""
-    base = sum(m.prev_market_cap for m in members if m.prev_market_cap)
+    # 分母は、当日・前日のどちらかに足がある全銘柄の大きさ（比べられたかどうかを問わない）
+    base = sum(m.size_cap for m in members if m.size_cap)
     covered = sum(m.prev_market_cap for m in compared if m.prev_market_cap)
     if not base or covered / base < MIN_CAP_COVERAGE:
         return False
-    turnover_total = sum(m.turnover for m in members if m.turnover)
-    if not turnover_total:
+
+    # 時価総額がどちらの日にも無い銘柄は大きさが分からないので、売買代金で代わりに見る。
+    # 売買代金の無い銘柄は両日とも売買が成立しておらず（2026-12-18 実測: 時価総額も出来高も無い
+    # 足が毎日数銘柄ある）、代金0として数える。ただし業種全体に売買代金が無ければ判断できないので出さない
+    unsized = [m for m in members if m.has_row and not m.size_cap]
+    if not unsized:
         return True
-    missing_cap_turnover = sum(m.turnover for m in compared if not m.prev_market_cap and m.turnover)
-    return missing_cap_turnover / turnover_total <= MAX_MISSING_CAP_TURNOVER_SHARE
+    turnover_total = sum(m.size_turnover for m in members if m.has_row and m.size_turnover)
+    if not turnover_total:
+        return False
+    unsized_turnover = sum(m.size_turnover for m in unsized if m.size_turnover)
+    return unsized_turnover / turnover_total <= MAX_MISSING_CAP_TURNOVER_SHARE
 
 
 def _aggregate(

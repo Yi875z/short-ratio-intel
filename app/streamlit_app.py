@@ -414,14 +414,45 @@ def _load_report_inputs(
 
     fresh=True は保存する直前用。長期履歴も読み直し、失敗したら例外にする
     （短い履歴で代用すると、判定できない異常値が黙って抜けたレポートを保存してしまう）。
+    閲覧時は、14営業日ぶんを1日ずつ集計し直すと1回約10秒かかる（2026-12-18 実測・DB約83往復）ので
+    結果を5分だけ使い回す。この画面で取得・生成するとキーの世代が変わり、使い回しは止まる。
     """
     if fresh:
         _cached_sector_history.clear()
         _cached_sector_history(selected_date)
+        return _compute_report_inputs(selected_date)
+    try:
+        return _cached_report_inputs(selected_date, quality_input_changes["count"])
+    except _NotCacheable:
+        # データが無い日や長期履歴の取得失敗は使い回さず、従来どおりその場で読む
+        return _compute_report_inputs(selected_date)
+
+
+class _NotCacheable(Exception):
+    """閲覧用キャッシュに残さない結果（データなし・長期履歴の取得失敗）。"""
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_report_inputs(selected_date: str, data_revision: int):
+    """閲覧用。data_revision はこのアプリでの取得・生成の世代で、キーに入れて古い集計を使わない。"""
+    inputs = _compute_report_inputs(selected_date, strict=True)
+    if inputs is None:
+        raise _NotCacheable
+    return inputs
+
+
+def _compute_report_inputs(
+    selected_date: str, strict: bool = False
+) -> tuple[dict, pd.DataFrame, list] | None:
     today_summary = _load_judgement_summary(selected_date)
     if today_summary is None:
         return None
     weekly_df = RatioCalculator().get_weekly_trend(selected_date, days=14)
+    if strict:
+        try:
+            _cached_sector_history(selected_date)
+        except Exception as error:
+            raise _NotCacheable from error
     return today_summary, weekly_df, _detect_anomalies(today_summary, selected_date, weekly_df)
 
 

@@ -20,6 +20,7 @@ echo [情報] ブラウザが自動的に開きます (http://localhost:8501)
 echo [停止] このウィンドウを閉じるとアプリが停止します
 echo.
 
-python -m streamlit run app\streamlit_app.py
+set SHORT_RATIO_LOCAL_NO_LOGIN=1
+python -m streamlit run app\streamlit_app.py --server.address localhost
 
 pause

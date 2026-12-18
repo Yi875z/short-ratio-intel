@@ -184,8 +184,10 @@ def _build_constituent(
 
     # --- 騰落率は調整後終値どうし（分割・併合をまたぐため） ---
     if prev_row:
-        adj_close = _as_float(today_row.get("AdjC")) or close
-        prev_adj_close = _as_float(prev_row.get("AdjC")) or _as_float(prev_row.get("C"))
+        # 片側だけ生値 C に置き換えると、分割・併合の日に騰落を取り違える
+        # （1→2分割で前日 AdjC が欠けると 100→50 の −50% になる）。両日の AdjC がそろう銘柄だけ数える。
+        adj_close = _as_float(today_row.get("AdjC"))
+        prev_adj_close = _as_float(prev_row.get("AdjC"))
         if adj_close is not None and prev_adj_close:
             member.ret = adj_close / prev_adj_close - 1.0
         # 重みは前日の時価総額（当日の値動きを重みに含めない）

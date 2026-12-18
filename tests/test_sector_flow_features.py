@@ -180,6 +180,25 @@ def test_終値が始値を上回った比率を別に持つ():
 # ------------------------------------------------------------------
 # 欠損の扱い
 # ------------------------------------------------------------------
+@pytest.mark.parametrize("missing", ["prev", "today"])
+def test_調整後終値が片側だけ欠けた銘柄は騰落の分母から外す(missing):
+    """片側だけ生値 C に置き換えると、1→2分割の日に −50% と誤認する（独立レビュー4）。"""
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    prev_split = _bar("1000", 100.0, adj_close=50.0)
+    today_split = _bar("1000", 50.0, adj_close=50.0)
+    if missing == "prev":
+        prev_split["AdjC"] = None
+    else:
+        today_split["AdjC"] = None
+    today = [today_split, _bar("2000", 110.0)]
+    prev = [prev_split, _bar("2000", 100.0)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.compared == 1
+    assert features.ret_equal_weighted == pytest.approx(10.0)
+
+
 def test_前日の足が無い銘柄は騰落の分母から外す():
     master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
     today = [_bar("1000", 110), _bar("2000", 110)]

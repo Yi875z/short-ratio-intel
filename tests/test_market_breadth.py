@@ -292,3 +292,26 @@ def test_calendar_covers_rejects_duplicate_dates():
 
     rows = [{"Date": d, "HolDiv": "1"} for d in ("2026-12-16", "2026-12-17", "2026-12-17", "2026-12-18")]
     assert not calendar_covers(rows, "2026-12-16", "2026-12-18")
+
+
+def test_半日立会日も営業日に数える():
+    """HolDiv=2（東証半日立会日）を飛ばすと、翌日に2営業日前と比べてしまう（独立レビュー4）。"""
+    from src.analyzer.market_breadth import calendar_covers
+
+    calendar = [
+        {"Date": "2026-12-16", "HolDiv": "1"},
+        {"Date": "2026-12-17", "HolDiv": "2"},
+        {"Date": "2026-12-18", "HolDiv": "1"},
+    ]
+    assert calendar_covers(calendar, "2026-12-16", "2026-12-18")
+    assert previous_business_day(calendar, "2026-12-18") == "2026-12-17"
+
+
+def test_祝日取引だけの日は営業日に数えない():
+    """HolDiv=3 はデリバティブの祝日取引だけで、現物の終値は付かない。"""
+    calendar = [
+        {"Date": "2026-12-16", "HolDiv": "1"},
+        {"Date": "2026-12-17", "HolDiv": "3"},
+        {"Date": "2026-12-18", "HolDiv": "1"},
+    ]
+    assert previous_business_day(calendar, "2026-12-18") == "2026-12-16"

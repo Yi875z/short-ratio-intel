@@ -235,22 +235,30 @@ def compute_topix_change(bars: Iterable[dict], target_date: str) -> Optional[Ind
     return None
 
 
+# J-Quants の営業日区分。0=非営業日 1=営業日 2=東証半日立会日 3=非営業日（祝日取引あり）
+# https://jpx-jquants.com/ja/spec/mkt-cal/holiday-division
+_VALID_HOLDIV = frozenset({"0", "1", "2", "3"})
+# 東証で立会がある日。半日立会日（2）も現物の終値が付くので営業日に数える。
+# 3 はデリバティブの祝日取引だけで現物の立会は無いので含めない。
+_TRADING_HOLDIV = frozenset({"1", "2"})
+
+
+def trading_days(calendar_rows: Iterable[dict]) -> list[str]:
+    """取引カレンダーから東証の立会日（HolDiv が 1 か 2）を古い順に返す。"""
+    return sorted(
+        row["Date"]
+        for row in calendar_rows
+        if row.get("Date") and str(row.get("HolDiv")) in _TRADING_HOLDIV
+    )
+
+
 def previous_business_day(calendar_rows: Iterable[dict], target_date: str) -> Optional[str]:
-    """取引カレンダーから対象日の前営業日を返す（HolDiv=="1" が営業日）。
+    """取引カレンダーから対象日の前営業日を返す（半日立会日も営業日に数える）。
 
     日付を1日ずつ遡る従来の方法と違い、休場日の定義を公式データに委ねられる。
     """
-    business_days = sorted(
-        row["Date"]
-        for row in calendar_rows
-        if row.get("Date") and str(row.get("HolDiv")) == "1"
-    )
-    previous = [day for day in business_days if day < target_date]
+    previous = [day for day in trading_days(calendar_rows) if day < target_date]
     return previous[-1] if previous else None
-
-
-# J-Quants の営業日区分。0=非営業日 1=営業日 2=半日立会 3=非営業日（祝日取引あり）
-_VALID_HOLDIV = frozenset({"0", "1", "2", "3"})
 
 
 def calendar_covers(calendar_rows: Iterable[dict], start_date: str, end_date: str) -> bool:

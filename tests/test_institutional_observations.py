@@ -171,3 +171,37 @@ def test_lint_entity_flow_second_review_cases():
         assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
     for text in ENTITY_FLOW_ALLOWED:
         assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+
+
+ENTITY_FLOW_FLAGGED_3RD = [
+    "HFが売った一方でCTAは買っていない。",
+    "年金が売った後も指数は下げていない。",
+    "HFが売った後も下落は止まらなかった。",
+    "HFが売った（年金は未確認）。",
+    "HFは売り越していないが、引けに現物を買った。",
+    "CTA（トレンド追随型の投資家）が売った。",
+    "CTAは先物を空売りした。",
+    "年金が買ったと報じられた。",
+]
+ENTITY_FLOW_ALLOWED_3RD = [
+    "年金は買い戻しを見送った。",
+    "CTAは買い戻しを検討している。",
+    "HFは買い戻してはいない。",
+    "年金は売り越しに転じず。",
+    "年金は買い越しておらず、横ばいだ。",
+    "年金は不明、外国人投資家が売り越した。",
+    "HFは様子見、証券自己が売った。",
+    "年金の動向は不明で、銀行が買った。",
+    "CTA（トレンド追随型、推定）が売った。",
+    "CTAが売ったとみられる。",
+    "HFが売却した模様だ。",
+    "年金が売ったとの見方もある。",
+]
+
+
+def test_lint_entity_flow_third_review_cases():
+    """3回目の独立レビュー（2026-12-18）の例。否定は述語に直接続く形だけ、名詞の買い戻しは拾わない。"""
+    for text in ENTITY_FLOW_FLAGGED_3RD:
+        assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+    for text in ENTITY_FLOW_ALLOWED_3RD:
+        assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text

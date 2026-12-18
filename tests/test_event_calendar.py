@@ -220,3 +220,18 @@ def test_old_config_calendar_is_gone():
 
     assert importlib.util.find_spec("config.market_calendar") is None
     assert CALENDAR_VERSION
+
+
+def test_fomc_strategy_meeting_2027_has_no_statement_time():
+    """2027/10/26-27 の FOMC は戦略討議のみ（FRB 2026-11-12 公表）。声明発表時刻を付けない。"""
+    from src.macro_context.market_events import get_events_on
+
+    events = [e for e in get_events_on(date(2027, 10, 27)) if e.kind == "fomc"]
+    assert len(events) == 1
+    event = events[0]
+    assert "政策決定なし" in event.name
+    assert "声明発表（" not in event.rule
+    assert "JST" not in event.rule
+
+    normal = [e for e in get_events_on(date(2027, 9, 15)) if e.kind == "fomc"]
+    assert len(normal) == 1 and "JST" in normal[0].rule

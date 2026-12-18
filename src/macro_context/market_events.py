@@ -292,11 +292,21 @@ CURATED_SERIES: tuple = (
             date(2027, 6, 9): "FOMC（SEP・ドットプロット公表）",
             date(2027, 7, 28): "FOMC",
             date(2027, 9, 15): "FOMC（SEP・ドットプロット公表）",
-            date(2027, 10, 27): "FOMC（金融政策戦略会合）",
             date(2027, 11, 17): "FOMC（SEP・ドットプロット公表）",
             date(2028, 1, 26): "FOMC",
         },
         us_time=(14, 0),
+    ),
+    CuratedSeries(
+        # FRB 2026-11-12 公表「revised tentative schedule ... in 2027」: 10/26-27 会合は
+        # 金融政策戦略の討議に充て、通常の政策決定・声明発表は行わない（2026-12-18 確認）。
+        "fomc", "macro", "US", "medium",
+        "金融政策の枠組み（戦略）を討議する会合。政策金利の決定・声明発表は予定されていない。"
+        "枠組み変更の示唆が後日の議事要旨・講演で出る可能性に注意。",
+        "金融政策戦略の討議（通常の政策決定・声明発表は予定されていない）",
+        "Federal Reserve press release 2026-11-12 (revised 2027 FOMC schedule)",
+        {date(2027, 10, 27): "FOMC（金融政策戦略会合・政策決定なし）"},
+        recurring=False,
     ),
     CuratedSeries(
         "boj", "macro", "JP", "high",

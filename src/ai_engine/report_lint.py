@@ -105,6 +105,9 @@ BALANCE_TERMS = ["残高", "建玉"]
 BALANCE_NEGATION_MARKERS = [
     "ではありません", "ではない", "と表現しない", "とは表現しない",
     "誤解", "混同", "と読まない", "とは異なる",
+    # 「建玉の解消は識別できない」「残高の減少と誤認しやすい」は、まさに守らせたい注意書き
+    # （独立レビュー 2026-12-18 B-2: 12/17・12/18 の正しい記述を high で誤検知していた）
+    "識別できない", "判別できない", "分からない", "わからない", "読み取れない", "誤認",
 ]
 # 空売りフローを「残高」と言い換えたときだけ検出する。信用残・貸借・空売り残高報告・
 # オプションの建玉残高は実在するポジション側のデータ名で、むしろ見に行くべきもの
@@ -113,7 +116,8 @@ BALANCE_FLOW_SUBJECTS = ["空売り", "価格規制", "ショート", "売り方
 BALANCE_ALLOWED_DATA_NAMES = ["信用", "貸借", "残高報告", "0.5%", "Strike", "オプション", "先物"]
 # 「空売り残高が未確認」「残高データによる確認」のように、別データとして確認を求める文脈は正しい使い方
 # （ChatGPT 生成の検証 2026-10-01 で誤検知した）。
-BALANCE_ALLOWED_CONTEXT = ["未確認", "確認", "残高データ", "データ"]
+# 裸の「確認」は「空売り残高が減少した。翌日も確認する」まで通してしまうので、確認を求める言い方に限る。
+BALANCE_ALLOWED_CONTEXT = ["未確認", "要確認", "確認が必要", "確認できない", "残高データ", "データ"]
 
 # 誇張。機械判定が NEUTRAL・確信度 low の日に「ベアからブルへ完全に反転」「流動性津波」と書いていた。
 HYPERBOLE_TERMS = ["完全に", "壊滅", "歴史的", "津波", "確実に", "間違いなく", "必至"]
@@ -240,6 +244,22 @@ FLOW_SUBJECT_TERMS = ["投資主体", "海外投資家", "主体別"]
 EVIDENCE_TERMS = ["裏付け", "整合的", "一致している", "確認できる"]
 
 
+def _sentences(line: str) -> list[str]:
+    """1行を文に分ける。行の別の文にある注意書きで、断定の文まで見逃さないため。"""
+    return [part for part in re.split(r"(?<=[。！？])", line) if part.strip()]
+
+
+def _balance_misuse(sentence: str, term: str) -> bool:
+    """日次フローを残高・建玉の語彙で書いた文か（否定・注意書き・別データの話は除く）。"""
+    return (
+        term in sentence
+        and any(s in sentence for s in BALANCE_FLOW_SUBJECTS)
+        and not any(a in sentence for a in BALANCE_ALLOWED_DATA_NAMES)
+        and not any(c in sentence for c in BALANCE_ALLOWED_CONTEXT)
+        and not any(m in sentence for m in BALANCE_NEGATION_MARKERS)
+    )
+
+
 def lint_report_markdown(
     markdown: str,
     input_text: str = "",
@@ -325,13 +345,8 @@ def _lint_lines(markdown: str, input_text: str) -> list[ReportLintIssue]:
         in_checklist = any(marker in current_section for marker in CHECKLIST_SECTION_MARKERS)
 
         for term in BALANCE_TERMS:
-            if (
-                term in stripped
-                and not in_checklist
-                and any(s in stripped for s in BALANCE_FLOW_SUBJECTS)
-                and not any(a in stripped for a in BALANCE_ALLOWED_DATA_NAMES)
-                and not any(c in stripped for c in BALANCE_ALLOWED_CONTEXT)
-                and not any(m in stripped for m in BALANCE_NEGATION_MARKERS)
+            if not in_checklist and any(
+                _balance_misuse(sentence, term) for sentence in _sentences(stripped)
             ):
                 issues.append(ReportLintIssue(
                     severity="high",

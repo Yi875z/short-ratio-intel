@@ -35,8 +35,8 @@ _TOPIX_TICKER = "TOPIX"
 
 # (ラベル, Yahooの記号, カテゴリ, 単位)。TOPIX だけは自社DBから読む。
 MARKET_INSTRUMENTS: list[tuple[str, str, str, str]] = [
-    ("日経225先物(CME円建)", "NIY=F", "日本株", "pt"),
-    ("日経平均(現物)", _NIKKEI_YAHOO_SYMBOL, "日本株", "pt"),
+    ("日経225先物(CME円建)", "NIY=F", "日本株", "円"),
+    ("日経平均(現物)", _NIKKEI_YAHOO_SYMBOL, "日本株", "円"),
     ("TOPIX", _TOPIX_TICKER, "日本株", "pt"),
     ("ナスダック100", "^NDX", "米国株", "pt"),
     ("S&P500", "^GSPC", "米国株", "pt"),
@@ -460,7 +460,7 @@ def _osaka_futures_unavailable() -> Quote:
     画面ではカードにせず、注記で伝える（app の _osaka_futures_note）。
     """
     return Quote(
-        "日経225先物(大取)", "OSE-NK225", "日本株", "pt",
+        "日経225先物(大取)", "OSE-NK225", "日本株", "円",
         error="取得元なし（2026-12 に nikkei225jp.com の配信が停止）",
     )
 

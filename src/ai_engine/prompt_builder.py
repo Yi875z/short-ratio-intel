@@ -416,7 +416,7 @@ def build_user_prompt(
     """
     当日データ・週次推移・異常値を組み合わせたユーザープロンプト。
     """
-    # 業種別株価指数の前日騰落率（取得できなければ従来どおり比率のみで組み立てる）
+    # 業種の前日騰落率（DB の自前計算値。無ければ従来どおり比率のみで組み立てる）
     sector_returns = _safe_sector_returns(target_date)
 
     # セクターデータを整形。計算は sector_insight に集約してあり、
@@ -616,6 +616,7 @@ def build_user_prompt(
 {weekly_summary if weekly_summary else '  データなし'}
 
 【業種別データ（高い順、JPX内訳＋株価騰落率＋4象限）】:
+※株価騰落率は J-Quants の全銘柄日足から計算した前日時価総額加重の業種騰落率（自前計算）で、東証の業種別株価指数そのものではない。±0.3%程度の差がありうるため、横ばい近辺の符号で断定しない。
 {sector_table}
 
 【検知された異常値】:

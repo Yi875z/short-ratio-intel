@@ -1,191 +1,124 @@
-"""業種別株価指数の解析と4象限判定のテスト（ネットワーク非依存）。"""
+"""業種騰落率（DB の自前計算値）の読み込みと4象限判定のテスト（ネットワーク非依存）。"""
+import pandas as pd
 import pytest
 
 from config.sectors import SECTORS_S33
 from src.macro_context import sector_price
 from src.macro_context.sector_price import (
-    _parse_history,
-    build_sector_returns,
-    fetch_sector_returns,
+    SOURCE_LABEL,
     format_quadrant,
+    returns_by_sector_code,
+    rows_to_returns,
 )
 
-# 実ファイルと同じ形式。33業種ぶんの値を持つ2営業日 + 1年前の参照行
-_V1 = ",".join(f"{100 + i}.00" for i in range(33))
-_V2 = ",".join(f"{101 + i}.00" for i in range(33))   # 各業種が +1.00
-_V_OLD = ",".join(f"{50 + i}.00" for i in range(33))
-
-SAMPLE_JS = f'''var GY=[];q=0;
-GY[q]="2026/08/10,15:30,{_V2}";q++;
-GY[q]="2026/08/07,15:30,{_V1}";q++;
-GY[q]="2025/08/08,15:30,{_V_OLD}";q++;
-'''
+_CODES = [c for c in SECTORS_S33 if c != "9999"]
 
 
-def test_parse_history_reads_every_business_day():
-    history = _parse_history(SAMPLE_JS)
-
-    assert set(history) == {"2026-08-10", "2026-08-07", "2025-08-08"}
-    assert len(history["2026-08-10"]) == 33
-
-
-def test_parse_history_skips_rows_with_wrong_sector_count():
-    """並び順で業種を同定しているため、本数が違う行は使わない。"""
-    broken = 'var GY=[];q=0;\nGY[q]="2026/08/10,15:30,100.0,200.0";q++;\n'
-
-    assert _parse_history(broken) == {}
-
-
-def test_parse_history_skips_malformed_dates_and_values():
-    bad = (
-        'GY[q]="2026-08-10,15:30,' + _V1 + '";q++;\n'      # 日付形式が違う
-        'GY[q]="2026/08/09,15:30,' + ",".join(["x"] * 33) + '";q++;\n'  # 数値でない
-    )
-
-    assert _parse_history(bad) == {}
+def _rows(date="2026-12-18", value=0.5):
+    return [{"date": date, "s33_code": c, "ret_cap_weighted": value} for c in _CODES]
 
 
 # ------------------------------------------------------------------
-# 騰落率の算出
+# 行 → 騰落率
 # ------------------------------------------------------------------
 
-def test_returns_map_to_tse_sector_codes_in_order():
-    """並び順が東証33業種マスタと一致していることを担保する。"""
-    rows = build_sector_returns(_parse_history(SAMPLE_JS), "2026-08-10")
+def test_rows_to_returns_maps_all_33_sectors():
+    out = rows_to_returns(_rows(), "2026-12-18")
 
-    assert len(rows) == 33
-    expected = [c for c in SECTORS_S33 if c != "9999"]
-    assert [r["s33_code"] for r in rows] == expected
-    assert rows[0]["sector_name"] == "水産・農林業"
-
-
-def test_returns_are_computed_from_consecutive_business_days():
-    rows = build_sector_returns(_parse_history(SAMPLE_JS), "2026-08-10")
-    first = rows[0]
-
-    assert first["prev_date"] == "2026-08-07"
-    assert first["index_value"] == pytest.approx(101.0)
-    assert first["prev_value"] == pytest.approx(100.0)
-    assert first["change_pct"] == pytest.approx(1.0)
+    assert list(out) == _CODES
+    assert out["0050"]["sector_name"] == "水産・農林業"
+    assert out["0050"]["change_pct"] == 0.5
+    assert out["0050"]["as_of"] == "2026-12-18"
 
 
-def test_year_old_reference_row_is_not_used_as_previous_day():
-    """履歴末尾には1年前の参照行が混ざる。これを前日として扱わない。"""
-    rows = build_sector_returns(_parse_history(SAMPLE_JS), "2026-08-07")
+def test_rows_to_returns_ignores_other_dates():
+    """対象日以外の行を前日・翌日の代わりに使わない。"""
+    rows = _rows("2026-12-17", 1.0) + _rows("2026-12-18", -1.0)
 
-    assert rows == []
+    out = rows_to_returns(rows, "2026-12-18")
 
-
-def test_returns_empty_for_date_outside_history():
-    assert build_sector_returns(_parse_history(SAMPLE_JS), "2026-01-05") == []
-    assert build_sector_returns({}, "2026-08-10") == []
+    assert {r["change_pct"] for r in out.values()} == {-1.0}
+    assert rows_to_returns(rows, "2026-12-16") == {}
 
 
-def test_latest_date_is_used_when_target_is_omitted():
-    rows = build_sector_returns(_parse_history(SAMPLE_JS))
+def test_rows_to_returns_skips_missing_values_without_filling():
+    """欠けた業種を0で埋めない（4象限で方向を決めつけないため）。"""
+    rows = _rows()
+    rows[0]["ret_cap_weighted"] = None
+    rows[1]["ret_cap_weighted"] = float("nan")
+    rows[2]["ret_cap_weighted"] = "x"
 
-    assert rows[0]["as_of"] == "2026-08-10"
+    out = rows_to_returns(rows, "2026-12-18")
+
+    assert len(out) == 30
+    assert _CODES[0] not in out and _CODES[1] not in out and _CODES[2] not in out
+
+
+def test_rows_to_returns_excludes_other_bucket_and_rounds():
+    rows = [
+        {"date": "2026-12-18", "s33_code": "9999", "ret_cap_weighted": 1.0},
+        {"date": "2026-12-18 00:00:00", "s33_code": "3650", "ret_cap_weighted": 0.7581},
+    ]
+
+    out = rows_to_returns(rows, "2026-12-18")
+
+    assert list(out) == ["3650"]
+    assert out["3650"]["change_pct"] == pytest.approx(0.76)
+
+
+def test_source_label_says_it_is_not_the_official_index():
+    assert "自前計算" in SOURCE_LABEL
+    assert "そのものではない" in SOURCE_LABEL
+
+
+def test_no_scraping_of_robots_disallowed_site():
+    """nikkei225jp.com は robots.txt が /_data/ を禁止。取得コードを持たない（2026-12-18）。"""
+    import inspect
+
+    src = inspect.getsource(sector_price)
+    assert "requests" not in src.split('"""', 2)[2]
+    assert not hasattr(sector_price, "SOURCE_URL")
 
 
 # ------------------------------------------------------------------
-# 取得の fail-soft
+# DB 読み込みの fail-soft
 # ------------------------------------------------------------------
 
-class _FakeResponse:
-    def __init__(self, status_code: int, text: str = "") -> None:
-        self.status_code = status_code
-        self.text = text
+def test_returns_by_sector_code_reads_db(monkeypatch):
+    import src.storage.db as db
 
-
-def test_fetch_returns_empty_on_http_error(monkeypatch):
-    monkeypatch.setattr(
-        sector_price.requests, "get", lambda *a, **k: _FakeResponse(503)
-    )
-
-    assert fetch_sector_returns() == []
-
-
-def test_fetch_returns_empty_on_network_error(monkeypatch):
-    def boom(*a, **k):
-        raise sector_price.requests.ConnectionError("boom")
-
-    monkeypatch.setattr(sector_price.requests, "get", boom)
-
-    assert fetch_sector_returns() == []
-
-
-def test_fetch_returns_empty_when_format_changes(monkeypatch):
-    """配信形式が変わったら黙って空を返す（誤った数値を作らない）。"""
-    monkeypatch.setattr(
-        sector_price.requests, "get",
-        lambda *a, **k: _FakeResponse(200, "<html>maintenance</html>"),
-    )
-
-    assert fetch_sector_returns() == []
-
-
-def test_fetch_parses_real_format(monkeypatch):
-    monkeypatch.setattr(
-        sector_price.requests, "get",
-        lambda *a, **k: _FakeResponse(200, SAMPLE_JS),
-    )
-
-    rows = fetch_sector_returns("2026-08-10")
-
-    assert len(rows) == 33
-    assert rows[0]["change_pct"] == pytest.approx(1.0)
-
-
-def test_source_url_points_to_data_directory():
-    """2026-12-18: 旧 /min/ は404。取得元の業種別株価ページが読む /data/ を使う。"""
-    assert sector_price.SOURCE_URL.endswith("/_nfsDATA/data/country_jp_gyo_past.js")
-    assert "/min/" not in sector_price.SOURCE_URL
-
-
-def test_probe_source_returns_latest_date(monkeypatch):
-    monkeypatch.setattr(
-        sector_price.requests, "get",
-        lambda *a, **k: _FakeResponse(200, SAMPLE_JS),
-    )
-
-    assert sector_price.probe_source() == ("2026-08-10", "")
-
-
-def test_probe_source_retries_once_before_giving_up(monkeypatch):
     calls = []
 
-    def flaky(*a, **k):
-        calls.append(1)
-        return _FakeResponse(503) if len(calls) == 1 else _FakeResponse(200, SAMPLE_JS)
+    def fake(date=None, **k):
+        calls.append(date)
+        return pd.DataFrame(_rows(date, 0.25))
 
-    monkeypatch.setattr(sector_price.requests, "get", flaky)
+    monkeypatch.setattr(db, "get_sector_flow_features_df", fake)
 
-    assert sector_price.probe_source() == ("2026-08-10", "")
-    assert len(calls) == 2
+    out = returns_by_sector_code("2026-12-18")
 
-
-def test_probe_source_reports_reason_after_consecutive_failures(monkeypatch):
-    calls = []
-
-    def always_404(*a, **k):
-        calls.append(1)
-        return _FakeResponse(404)
-
-    monkeypatch.setattr(sector_price.requests, "get", always_404)
-
-    assert sector_price.probe_source() == (None, "HTTP 404")
-    assert len(calls) == 2
+    assert calls == ["2026-12-18"]
+    assert len(out) == 33
 
 
-def test_probe_source_reports_network_error(monkeypatch):
-    def boom(*a, **k):
-        raise sector_price.requests.ConnectionError("boom")
+def test_returns_by_sector_code_is_empty_when_db_fails(monkeypatch):
+    import src.storage.db as db
 
-    monkeypatch.setattr(sector_price.requests, "get", boom)
+    def boom(**k):
+        raise RuntimeError("db down")
 
-    latest, reason = sector_price.probe_source()
-    assert latest is None
-    assert "boom" in reason
+    monkeypatch.setattr(db, "get_sector_flow_features_df", boom)
+
+    assert returns_by_sector_code("2026-12-18") == {}
+
+
+def test_returns_by_sector_code_is_empty_without_rows(monkeypatch):
+    import src.storage.db as db
+
+    monkeypatch.setattr(db, "get_sector_flow_features_df", lambda **k: pd.DataFrame())
+
+    assert returns_by_sector_code("2026-12-18") == {}
+    assert returns_by_sector_code(None) == {}
 
 
 # ------------------------------------------------------------------

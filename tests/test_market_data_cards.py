@@ -95,3 +95,17 @@ def test_card_numbers_do_not_follow_the_dark_theme(monkeypatch):
     app_module._apply_style()
     rule = css[0].split('div[data-testid="stMetricValue"] {')[1].split("}")[0]
     assert "color: #31333f;" in rule
+
+
+def test_card_delta_and_help_icon_stay_readable_on_white(monkeypatch):
+    """Streamlit 1.56 は前日比を淡色、説明マークを白で描き、白いカードの上で読めなかった。"""
+    css = []
+    monkeypatch.setattr(app_module.st, "markdown", lambda body, **_: css.append(body))
+    app_module._apply_style()
+    delta = css[0].split('div[data-testid="stMetricDelta"] > * {')[1].split("}")[0]
+    assert "filter: brightness(0.55);" in delta
+    # 1.68 は背景を濃い色で塗るので、文字だけ暗くすると埋もれる
+    chip = css[0].split('div[data-testid="stMetricDelta"] {')[1].split("}")[0]
+    assert "background: transparent !important;" in chip
+    icon = css[0].split('[data-testid="stTooltipIcon"] svg {')[1].split("}")[0]
+    assert "!important" in icon

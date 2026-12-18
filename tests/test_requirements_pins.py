@@ -34,6 +34,12 @@ def test_pyarrow_pin_is_compatible_with_numpy_pin():
         _exact_pin("pyarrow")
 
 
+def test_login_dependencies_are_pinned():
+    assert _exact_pin("streamlit") >= Version("1.54")  # st.login が下の Authlib と両立する
+    assert _exact_pin("authlib") >= Version("1.9.1")  # これより前は署名検証の脆弱性がある
+    _exact_pin("httpx")  # Streamlit 1.68 の st.login が読み込む。無いとログインが 500 になる
+
+
 def test_st_dataframe_renders():
     """st.dataframe の実際の描画経路が、今入っている版の組み合わせで例外なく通る。"""
 

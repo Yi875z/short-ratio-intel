@@ -24,7 +24,7 @@ GitHub Actions（平日19:00 JST）           Streamlit Community Cloud（常時
 - **AI**: Gemini API（既定 `gemini-3.6-flash`。失敗時は `gemini-3.5-flash` → `gemini-3.7-flash` へ自動退避）
 - **任意ニュース**: Tavily API（市場テーマ判定・レポート増補）
 - **保存先**: 環境変数 `DATABASE_URL` があれば Supabase、無ければローカル SQLite に自動切替
-- 閲覧はクラウドの公開URL（bcryptログインで保護）。データ取得は GitHub Actions が自動実行。
+- 閲覧はクラウドの公開URL（Cloudflare の本人確認で保護）。データ取得は GitHub Actions が自動実行。
 
 ---
 
@@ -35,7 +35,8 @@ GitHub Actions（平日19:00 JST）           Streamlit Community Cloud（常時
 ```powershell
 # ワンクリック: アプリ起動.bat をダブルクリック（http://localhost:8501 が開く）
 # またはコマンドで:
-python -m streamlit run app\streamlit_app.py
+$env:SHORT_RATIO_LOCAL_NO_LOGIN = "1"   # 手元だけの合図。無いとログイン設定を求めて開かない
+python -m streamlit run app\streamlit_app.py --server.address localhost
 ```
 
 初回は `.env.example` を `.env` にコピーし、`GEMINI_API_KEY` / `TAVILY_API_KEY` を設定する

@@ -155,10 +155,10 @@ ENTITY_FLOW_SUBJECTS = re.compile(
 )
 # 範囲の区切りになる別の主体（投資部門別の表記）。海外投資家・海外勢は実集計があるので対象外。
 _OTHER_ENTITIES = (
-    r"海外勢|海外投資家|外国人|個人|事業法人|証券自己|自己|信託|投信|投資信託|生保|損保|銀行"
+    r"海外勢|海外投資家|外国人|個人|事業法人|証券自己|自己|信託|投資信託|生保|損保|銀行"
 )
 _ENTITY_BOUNDARY = re.compile(
-    r"(?:" + ENTITY_FLOW_SUBJECTS.pattern + "|" + _OTHER_ENTITIES + r")(?!株|セクター|業種|向け)"
+    r"(?<!上場)(?:" + ENTITY_FLOW_SUBJECTS.pattern + "|" + _OTHER_ENTITIES + r")(?!株|セクター|業種|向け)"
     r"(?:（[^）]{0,40}）|[^。、をでに（）]){0,8}?(?:が|は|も)"
 )
 # 主体の直後の助詞（説明の括弧書きは長さに数えない）
@@ -178,7 +178,7 @@ _TE_NEGATION = re.compile(r"(?:は|も)?(?:い(?:な|ませ|ず)|おら[ずぬ�
 _CLAUSE_BREAK = re.compile(r"[、・，,]|だが|けれど|一方|ものの|しかし|ただし")
 # 引用（〜と報じられた・〜との情報が、まだ未確認）の場合の終わり。名詞＋「が、」では切らず、
 # 用言＋「が、」（報じられたが、）と逆接で切る。
-_QUOTE_BREAK = re.compile(r"[・]|だが|けれど|一方|ものの|しかし|ただし|(?<=[たいるだ])が、")
+_QUOTE_BREAK = re.compile(r"[・]|だが|けれど|一方|ものの|しかし|ただし|(?<=[たいるだす])が、")
 # 主張を弱める語。肯定の「断定できる」、伝聞の「報じられた」は含めない。
 ENTITY_FLOW_HEDGES = SHORT_COVER_HEDGES + [
     "推定", "保留", "仮説", "とは限らない", "断定できない", "断定できず", "断定できません", "断定しない",
@@ -197,11 +197,11 @@ def _predicate_negated(sentence: str, m: re.Match) -> bool:
 
 
 def _predicate_hedged(
-    sentence: str, head_text: str, head_end: int, m: re.Match, span_end: int
+    sentence: str, head_text: str, head_end: int, first_pred: int, m: re.Match, span_end: int
 ) -> bool:
     # 述語より前は「主体そのものの保留」（HFは推定だが、…・CTA（推定）が）だけを見る。主体の助詞の直後の短い範囲に限り、
     # 前の売買に付いた「可能性」や別の事柄の「未確認」は次の述語へ持ち越さない。
-    lead = sentence[head_end:min(head_end + 6, m.start())]
+    lead = sentence[head_end:min(head_end + 6, first_pred)]
     cut = _CLAUSE_BREAK.search(lead)
     lead = head_text + (lead[:cut.start()] if cut else lead)
     if any(h in lead for h in ENTITY_FLOW_HEDGES):
@@ -222,10 +222,13 @@ def _entity_flow_assertions(text: str) -> list[str]:
             head = _ENTITY_HEAD.match(sentence, subject.start(), span_end)
             if not head:
                 continue
-            for m in ENTITY_FLOW_PREDICATE.finditer(sentence, head.end(), span_end):
+            preds = list(ENTITY_FLOW_PREDICATE.finditer(sentence, head.end(), span_end))
+            for m in preds:
                 if _predicate_negated(sentence, m):
                     continue
-                if _predicate_hedged(sentence, head.group(0), head.end(), m, span_end):
+                if _predicate_hedged(
+                    sentence, head.group(0), head.end(), preds[0].start(), m, span_end
+                ):
                     continue
                 found.append(sentence[subject.start():span_end])
                 break

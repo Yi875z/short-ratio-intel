@@ -263,3 +263,21 @@ def test_lint_entity_flow_fifth_review_cases():
         assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
     for text in ENTITY_FLOW_ALLOWED_5TH:
         assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+
+
+ENTITY_FLOW_FLAGGED_6TH = [
+    "HFは上場投信も売った。",
+    "年金は上場投信も買った。",
+    "年金は株式に加え、上場投信も買った。",
+    "CTAは投信も売った。",
+    "HFは売った可能性があるが、先物は買った。",
+    "HFは売ったと報じられていますが、規模は未確認です。",
+]
+
+
+def test_lint_entity_flow_sixth_review_cases():
+    """6回目の独立レビュー（2026-12-18）の例。上場投信は主体でなく商品。"""
+    for text in ENTITY_FLOW_FLAGGED_6TH:
+        assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+    for text in ["HFは様子見で、海外勢も売った。", "海外投資家も先物を買った。"]:
+        assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text

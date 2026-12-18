@@ -330,3 +330,14 @@ def test_祝日取引だけの日は営業日に数えない():
         {"Date": "2026-12-18", "HolDiv": "1"},
     ]
     assert previous_business_day(calendar, "2026-12-18") == "2026-12-16"
+
+
+def test_調整後終値がNaNの銘柄は判定不能にする():
+    """NaN 同士・NaN との比較は横ばいに数えられてしまう（独立レビュー6）。"""
+    master = _master(("1000", MARKET_CODE_PRIME))
+    prev_bar = _bar("1000", 100.0, adj_close=float("nan"))
+    today_bar = _bar("1000", 51.0, adj_close=51.0)
+
+    counts = compute_breadth("2026-08-28", [today_bar], [prev_bar], master, MARKET_CODE_PRIME)
+    assert counts.unchanged == 0
+    assert counts.not_compared == 1

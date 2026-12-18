@@ -199,6 +199,52 @@ def test_調整後終値が片側だけ欠けた銘柄は騰落の分母から�
     assert features.ret_equal_weighted == pytest.approx(10.0)
 
 
+def test_大型株の騰落が欠けたら時価総額加重の騰落率を出さない():
+    """残りの小型株だけで加重すると業種の符号が逆になる（独立レビュー6）。"""
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    big_today = _bar("1000", 99.0, market_cap=9900.0)
+    big_today["AdjC"] = None
+    today = [big_today, _bar("2000", 110.0, market_cap=110.0)]
+    prev = [_bar("1000", 100.0, market_cap=9900.0), _bar("2000", 100.0, market_cap=100.0)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.compared == 1
+    assert features.ret_cap_weighted is None
+
+
+def test_全銘柄そろえば大型株の重みで符号が決まる():
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    today = [_bar("1000", 99.0, market_cap=9801.0), _bar("2000", 110.0, market_cap=110.0)]
+    prev = [_bar("1000", 100.0, market_cap=9900.0), _bar("2000", 100.0, market_cap=100.0)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.ret_cap_weighted == pytest.approx(-0.89, abs=0.01)
+
+
+def test_売買代金の大きい銘柄に時価総額が無ければ時価総額加重の騰落率を出さない():
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    today = [_bar("1000", 99.0, turnover=9900.0), _bar("2000", 110.0, turnover=100.0)]
+    prev = [_bar("1000", 100.0, market_cap=None), _bar("2000", 100.0, market_cap=100.0)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.compared == 2
+    assert features.ret_cap_weighted is None
+
+
+def test_小型株に時価総額が無いだけなら時価総額加重の騰落率を出す():
+    """7銘柄の空運業で小型2銘柄に時価総額が無いだけで止めない（2026-12-18 実測）。"""
+    master = _master(*[(str(1000 + i), "3650", "0111") for i in range(7)])
+    today = [_bar(str(1000 + i), 101.0, turnover=(1.0 if i < 2 else 1000.0)) for i in range(7)]
+    prev = [_bar(str(1000 + i), 100.0, market_cap=(None if i < 2 else 1000.0)) for i in range(7)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.ret_cap_weighted == pytest.approx(1.0)
+
+
 def test_前日の足が無い銘柄は騰落の分母から外す():
     master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
     today = [_bar("1000", 110), _bar("2000", 110)]

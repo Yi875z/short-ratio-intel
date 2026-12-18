@@ -187,3 +187,12 @@ def test_prompt_builder_swallows_fetch_errors(monkeypatch):
     monkeypatch.setattr(sector_price, "returns_by_sector_code", boom)
 
     assert prompt_builder._safe_sector_returns("2026-08-10") == {}
+
+
+def test_出力スキーマは象限の無い業種の選択肢を持つ():
+    """前日比がN/A・0の業種に、AIが方向性の象限を選ばされないようにする（独立レビュー6）。"""
+    from src.ai_engine.output_schema import SectorAnalysis
+
+    description = SectorAnalysis.model_json_schema()["properties"]["quadrant"]["description"]
+    assert "前日比未取得・横ばい" in description
+    assert "株価未取得" in description

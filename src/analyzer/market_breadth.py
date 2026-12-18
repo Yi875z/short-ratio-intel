@@ -26,6 +26,7 @@ J-Quants API v2（Light 以上）の全銘柄日足と上場銘柄一覧から�
 """
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from typing import Iterable, Optional
 
@@ -337,9 +338,11 @@ def _adjusted_close(row: dict) -> Optional[float]:
 
 
 def _as_float(value) -> Optional[float]:
+    """数値へ変換する。NaN / inf は欠測として None にする（NaN 同士の比較は横ばいに数えられてしまう）。"""
     if value is None:
         return None
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None

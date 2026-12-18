@@ -37,6 +37,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Iterable, Optional
 
+from loguru import logger
+
 # 業種の母集団に含める市場区分（普通株の主要3市場）。
 # ETF・REIT（0109）と TOKYO PRO MARKET（0105）は業種の値動きを歪めるため除く。
 SECTOR_UNIVERSE_MARKETS = ("0111", "0112", "0113")
@@ -47,6 +49,15 @@ HIGH_CLOSE_LOCATION = 0.75
 
 # 売買代金上位バスケットの既定サイズ。
 DEFAULT_TOP_N = 10
+
+# 時価総額加重の騰落率を出すのに必要な、比べられた銘柄の前日時価総額の割合。
+# 大型株の終値が欠けたまま残りで加重すると、業種の符号が逆になりうる（独立レビュー6）。
+# 2026-12-18 実測では全33業種で 99.2% 以上。
+MIN_CAP_COVERAGE = 0.95
+# 騰落率はあるのに前日時価総額が無い銘柄が、業種の売買代金に占める割合の上限。
+# 時価総額が無いと大きさが分からないので売買代金で代わりに見る。件数で見ると、7銘柄の空運業で
+# 小型2銘柄（売買代金0.3%未満）に時価総額が無いだけで止まってしまう（2026-12-17・18 実測）。
+MAX_MISSING_CAP_TURNOVER_SHARE = 0.05
 
 FEATURE_SOURCE = "JQUANTS_V2"
 
@@ -196,6 +207,19 @@ def _build_constituent(
     return member
 
 
+def _cap_weight_is_reliable(members: list[_Constituent], compared: list[_Constituent]) -> bool:
+    """時価総額加重の騰落率が業種を代表しているか（比べられた銘柄が時価総額の大半を占めるか）。"""
+    base = sum(m.prev_market_cap for m in members if m.prev_market_cap)
+    covered = sum(m.prev_market_cap for m in compared if m.prev_market_cap)
+    if not base or covered / base < MIN_CAP_COVERAGE:
+        return False
+    turnover_total = sum(m.turnover for m in members if m.turnover)
+    if not turnover_total:
+        return True
+    missing_cap_turnover = sum(m.turnover for m in compared if not m.prev_market_cap and m.turnover)
+    return missing_cap_turnover / turnover_total <= MAX_MISSING_CAP_TURNOVER_SHARE
+
+
 def _aggregate(
     target_date: str,
     s33_code: str,
@@ -209,6 +233,11 @@ def _aggregate(
     ret_cap = _weighted_mean(
         [(m.ret, m.prev_market_cap) for m in compared if m.prev_market_cap]
     )
+    if ret_cap is not None and not _cap_weight_is_reliable(members, compared):
+        logger.warning(
+            f"{target_date} {s33_code}: 比べられた銘柄の時価総額が足りないため、時価総額加重の騰落率を出さない"
+        )
+        ret_cap = None
     ret_cap_pct = None if ret_cap is None else round(ret_cap * 100, 4)
     ret_equal_pct = None if ret_equal is None else round(ret_equal * 100, 4)
 

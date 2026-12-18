@@ -244,19 +244,38 @@ FLOW_SUBJECT_TERMS = ["投資主体", "海外投資家", "主体別"]
 EVIDENCE_TERMS = ["裏付け", "整合的", "一致している", "確認できる"]
 
 
-def _sentences(line: str) -> list[str]:
-    """1行を文に分ける。行の別の文にある注意書きで、断定の文まで見逃さないため。"""
-    return [part for part in re.split(r"(?<=[。！？])", line) if part.strip()]
+def _clauses(line: str) -> list[str]:
+    """1行を節（句点・読点の区切り）に分ける。かぎ括弧の中では区切らない。
+
+    否定・注意書きの言い方は、その語と同じ節にあるときだけ断定を打ち消す。
+    「空売り残高は減少したが、その原因は分からない。」の「分からない」で前の節の断定を
+    見逃さないため（独立再レビュー 2026-12-18 F-1）。
+    """
+    clauses, current, depth = [], "", 0
+    for char in line:
+        current += char
+        if char in "「『（(":
+            depth += 1
+        elif char in "」』）)":
+            depth = max(depth - 1, 0)
+        elif char in "、。！？，" and depth == 0:
+            clauses.append(current)
+            current = ""
+    clauses.append(current)
+    return [clause for clause in clauses if clause.strip()]
 
 
-def _balance_misuse(sentence: str, term: str) -> bool:
-    """日次フローを残高・建玉の語彙で書いた文か（否定・注意書き・別データの話は除く）。"""
+def _balance_misuse(line: str, clause: str, term: str) -> bool:
+    """日次フローを残高・建玉の語彙で書いた節か（否定・注意書き・別データの話は除く）。
+
+    空売りの話かどうかは行で見る（「空売り比率が低下した。残高も減少した。」の後半を逃さない）。
+    """
     return (
-        term in sentence
-        and any(s in sentence for s in BALANCE_FLOW_SUBJECTS)
-        and not any(a in sentence for a in BALANCE_ALLOWED_DATA_NAMES)
-        and not any(c in sentence for c in BALANCE_ALLOWED_CONTEXT)
-        and not any(m in sentence for m in BALANCE_NEGATION_MARKERS)
+        term in clause
+        and any(s in line for s in BALANCE_FLOW_SUBJECTS)
+        and not any(a in clause for a in BALANCE_ALLOWED_DATA_NAMES)
+        and not any(c in clause for c in BALANCE_ALLOWED_CONTEXT)
+        and not any(m in clause for m in BALANCE_NEGATION_MARKERS)
     )
 
 
@@ -346,7 +365,7 @@ def _lint_lines(markdown: str, input_text: str) -> list[ReportLintIssue]:
 
         for term in BALANCE_TERMS:
             if not in_checklist and any(
-                _balance_misuse(sentence, term) for sentence in _sentences(stripped)
+                _balance_misuse(stripped, clause, term) for clause in _clauses(stripped)
             ):
                 issues.append(ReportLintIssue(
                     severity="high",

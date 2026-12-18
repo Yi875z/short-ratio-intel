@@ -247,6 +247,15 @@
   画面の色分けは `category`（macro / derivatives / index_rebalance / dividend / politics / gpif_watch）、
   指標の判別は `kind`（fomc / boj / cpi / sq / roll / tankan …）を使う。`event_calendar.py` は空売り用の窓口
   （対象日の前後窓・相対日・空売りの解釈ルール）だけを持つ。
+- **機関投資家の需給観測（2026-12-18〜、OBSERVATION_ONLY）**:
+  `src/macro_context/institutional_observations.py`（本アプリ専用・JPX へは同期しない）に、月別・イベント別の
+  「調べること／比べるもの／反証／必要な証拠」と、観測期間（東証の期末・新年度入り、米国の年末5＋年始2営業日）を置く。
+  出典は ai-knowledge `docs/invest/institutional_calendar.md` を公開可能な検証手順に書き直したもの。
+  **予定や季節は売買の証拠ではない**。主体（HF・年金・ディーラー等）や方向は、入力に直接の証拠が無ければ「保留」と書かせる
+  （プロンプトの解釈ルールと `report_lint` の `entity_flow_asserted`。lint は警告のみで掲載は止めない）。
+  観測期間の営業日は `exchange_calendar.is_session` で数え、計算できない年は作らない（推測で埋めない）。
+  画面（サイドバー・月間カレンダー）と AI（dots・Gemini 共通の `build_user_prompt`）は同じ関数から作る。
+  欠けは `pipeline_health.check_observation_rules` が鳴らす。
 - 詳細な運用手順は `docs/operation_manual.md`、クラウド環境の再構築は `DEPLOY.md` を正とする。
 
 ---

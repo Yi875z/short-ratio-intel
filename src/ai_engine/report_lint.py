@@ -141,6 +141,15 @@ SHORT_COVER_ASSERTION = re.compile(
 )
 SHORT_COVER_HEDGES = ["候補", "可能性", "推測", "かもしれ", "とは言えない", "ではない", "要確認", "確認できない"]
 
+# 予定・季節だけを根拠に、特定の主体の売買を断定した文（需給観測は OBSERVATION_ONLY）。
+# 海外投資家・海外勢は JPX 投資部門別の実集計があるので対象外（鮮度は別の lint が見る）。
+ENTITY_FLOW_ASSERTION = re.compile(
+    r"(ヘッジファンド|HF|CTA|年金|GPIF|投資銀行|ディーラー|プライムブローカー|マルチマネジャー)"
+    r"[^。、]{0,8}(が|は)[^。、]{0,8}"
+    r"(売った|買った|売却した|売り越した|買い越した|買い戻した|手仕舞った|売りを出した|買いを入れた|リバランス売りを出した)"
+)
+ENTITY_FLOW_HEDGES = SHORT_COVER_HEDGES + ["推定", "保留", "仮説", "観点", "証拠"]
+
 # 投資主体別データに【鮮度注意】が付いた日に、それを裏付けとして使った文。
 STALE_FLOW_MARKER = "【鮮度注意】"
 FLOW_SUBJECT_TERMS = ["投資主体", "海外投資家", "主体別"]
@@ -267,6 +276,18 @@ def _lint_lines(markdown: str, input_text: str) -> list[ReportLintIssue]:
                 severity="medium",
                 code="short_cover_asserted",
                 message="買い戻し・踏み上げを断定（空売り比率だけではポジションの解消は分からない）",
+                line=stripped,
+            ))
+
+        if (
+            not in_checklist
+            and ENTITY_FLOW_ASSERTION.search(stripped)
+            and not any(h in stripped for h in ENTITY_FLOW_HEDGES)
+        ):
+            issues.append(ReportLintIssue(
+                severity="medium",
+                code="entity_flow_asserted",
+                message="主体の売買を断定（日程・季節だけでは主体と方向は分からない。直接の証拠が無ければ保留）",
                 line=stripped,
             ))
 

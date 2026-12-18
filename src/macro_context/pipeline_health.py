@@ -120,6 +120,36 @@ def check_calendar_coverage(
     return issues
 
 
+def check_observation_rules(today: Optional[date] = None) -> list[HealthIssue]:
+    """需給観測チェックリストの欠けを検出する。
+
+    月別の観点が欠けた月、今年と来年の観測期間（期末・米国の年末年始）が
+    計算できない年があれば鳴らす。画面と AI から観点が黙って抜けるのを防ぐ。
+    """
+    from src.macro_context.institutional_observations import (
+        missing_monthly_rules,
+        observation_periods_for_year,
+    )
+
+    today = today or date.today()
+    issues: list[HealthIssue] = []
+    missing = missing_monthly_rules()
+    if missing:
+        issues.append(HealthIssue(
+            severity="medium", area="需給観測",
+            message=f"月別の観点が欠けています: {', '.join(f'{m}月' for m in missing)}",
+            action="src/macro_context/institutional_observations.py の MONTHLY_RULES に追記",
+        ))
+    for year in (today.year, today.year + 1):
+        if not observation_periods_for_year(year):
+            issues.append(HealthIssue(
+                severity="medium", area="需給観測",
+                message=f"{year}年の観測期間（期末・米国の年末年始）を計算できません",
+                action="exchange_calendar の休場日計算の対象年を確認",
+            ))
+    return issues
+
+
 def check_data_freshness(
     latest_dates: dict[str, Optional[str]],
     today: Optional[date] = None,
@@ -345,6 +375,11 @@ def collect_health_issues(today: Optional[date] = None) -> list[HealthIssue]:
         issues.extend(check_calendar_coverage(today))
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"カレンダー点検に失敗（処理は継続）: {exc}")
+
+    try:
+        issues.extend(check_observation_rules(today))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"需給観測の点検に失敗（処理は継続）: {exc}")
 
     try:
         from src.storage.db import (

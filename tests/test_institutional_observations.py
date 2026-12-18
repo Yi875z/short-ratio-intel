@@ -1,0 +1,116 @@
+"""需給観測チェックリスト（OBSERVATION_ONLY）のテスト。"""
+from datetime import date
+
+from src.ai_engine.report_lint import lint_report_markdown
+from src.macro_context.institutional_observations import (
+    EVENT_RULES,
+    MONTHLY_RULES,
+    OBSERVATION_DISCLAIMER,
+    build_observation_prompt_block,
+    build_observation_set,
+    event_rule_key,
+    format_observation_lines,
+    missing_monthly_rules,
+    observation_periods_for_month,
+    observation_periods_for_year,
+)
+from src.macro_context.market_events import MarketEvent
+from src.macro_context.pipeline_health import check_observation_rules
+
+
+def test_every_month_has_complete_rule():
+    assert missing_monthly_rules() == []
+    for month, rule in MONTHLY_RULES.items():
+        assert 1 <= month <= 12
+        assert rule.investigate and rule.compare and rule.falsify and rule.evidence
+
+
+def test_rules_do_not_assert_direction_as_fact():
+    """観点の文面に、売買方向の断定（必ず・毎年）を入れない。"""
+    rules = list(MONTHLY_RULES.values()) + list(EVENT_RULES.values())
+    for rule in rules:
+        text = " ".join(rule.lines())
+        for banned in ("必ず", "毎年", "確実", "売ってくる", "買ってくる"):
+            assert banned not in text, (rule.rule_id, banned)
+
+
+def test_us_year_turn_counts_us_sessions_across_new_year():
+    """2026年末: 米国はクリスマス休場を除いた最後の5営業日＋2027年の最初の2営業日。"""
+    period = next(p for p in observation_periods_for_year(2026) if p.kind == "us_year_turn")
+    # 12/24(木)・12/28(月)〜12/31(木)。12/25(金)は休場
+    assert period.start == date(2026, 12, 24)
+    # 1/1(金)は休場、1/4(月)・1/5(火)
+    assert period.end == date(2027, 1, 5)
+
+
+def test_tokyo_year_end_skips_dec31_closure():
+    """東証は12/31が休業なので、年末の期末は12/30。"""
+    q4 = next(p for p in observation_periods_for_year(2026) if p.kind == "quarter_end" and p.start.month == 12)
+    assert q4.start == date(2026, 12, 30)
+
+
+def test_fiscal_year_start_skips_weekend():
+    p = next(p for p in observation_periods_for_year(2027) if p.kind == "jp_fiscal_start")
+    assert p.start == date(2027, 4, 1)  # 木曜
+
+
+def test_unsupported_year_returns_nothing_instead_of_guessing():
+    assert observation_periods_for_year(2019) == []
+
+
+def test_january_view_includes_year_turn_started_in_december():
+    kinds = {p.kind for p in observation_periods_for_month(2027, 1)}
+    assert "us_year_turn" in kinds
+
+
+def test_event_rule_mapping_and_cap():
+    def ev(kind, category):
+        return MarketEvent(date(2026, 12, 18), "x", category, "JP", kind=kind)
+
+    assert event_rule_key(ev("boj", "macro")) == "policy"
+    assert event_rule_key(ev("sq", "derivatives")) == "derivatives"
+    assert event_rule_key(ev("msci", "index_rebalance")) == "index_rebalance"
+    assert event_rule_key(ev("cpi", "macro")) is None
+
+    events = [ev("boj", "macro"), ev("sq", "derivatives"), ev("msci", "index_rebalance"),
+              ev("fomc", "macro")]
+    obs = build_observation_set(2026, 12, events)
+    assert len(obs.event_rules) == 2  # 最大2件
+    assert obs.quarter_rule is not None
+
+
+def test_prompt_block_uses_target_date_and_disclaimer():
+    block = build_observation_prompt_block("2026-12-18")
+    assert "OBSERVATION_ONLY" in block
+    assert OBSERVATION_DISCLAIMER in block
+    assert "12月" in block
+    assert "保留" in block
+    bad = build_observation_prompt_block("not-a-date")
+    assert "解釈に失敗" in bad
+
+
+def test_format_lines_start_with_disclaimer():
+    obs = build_observation_set(2027, 5)
+    lines = format_observation_lines(obs)
+    assert lines[0] == OBSERVATION_DISCLAIMER
+    assert obs.quarter_rule is None
+
+
+def test_health_check_quiet_when_complete():
+    assert check_observation_rules(date(2026, 12, 18)) == []
+
+
+def test_lint_flags_entity_flow_assertion():
+    issues = lint_report_markdown("年末なのでヘッジファンドが売った。")
+    assert any(i.code == "entity_flow_asserted" for i in issues)
+
+
+def test_lint_allows_hedged_or_confirmed_entity_statements():
+    ok = [
+        "年末調整でヘッジファンドが売った可能性はあるが、主体の証拠が無く保留。",
+        "海外投資家は現物を売り越した（投資部門別）。",
+        "年金が買い越したかは推定にとどまる。",
+    ]
+    for line in ok:
+        issues = lint_report_markdown(line)
+        assert not any(i.code == "entity_flow_asserted" for i in issues), line

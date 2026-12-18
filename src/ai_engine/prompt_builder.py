@@ -18,6 +18,7 @@ from src.macro_context.house_view import (
     effective_macro_context,
 )
 from src.macro_context.institutional_flow import build_institutional_flow_prompt_block
+from src.macro_context.institutional_observations import build_observation_prompt_block
 from src.macro_context.market_quotes import build_market_quotes_prompt_block
 from src.ai_engine.output_schema import ReadingReport
 from src.macro_context.context_builder import (
@@ -227,7 +228,8 @@ Markdownのコードブロック（```）は使わず、純粋なJSONのみを�
 
 ## 市場イベント・カレンダーの解釈ルール
 - 入力の【市場イベント・カレンダー】を解釈の前提に使う。MSCI入替・SQ・先物ロールが当日〜数日内にある場合、その他（33業種外）の急騰や価格規制なし比率の上昇は、まずインデックス連動の機械的フロー（パッシブ・裁定）で説明できないかを最優先で検討し、方向性売り（弱気）と断定しない。
-- FOMC・日銀会合の直前は、リスク回避のヘッジ・ショート積み増しが起きやすく、通過後は巻き戻し（ショートカバー）が起きやすい。イベント前の空売り比率上昇を「確信的な弱気」と断定しない。
+- FOMC・日銀会合の直前は、リスク回避のヘッジ・ショート積み増しが起き得て、通過後は巻き戻し（ショートカバー）が起き得る（いずれも候補であり、売買の証拠ではない）。イベント前の空売り比率上昇を「確信的な弱気」と断定しない。
+- 予定されたイベントや月・季節（期末・年末など）だけを根拠に、特定の主体（ヘッジファンド・年金・ディーラー等）の売買や方向を断定しない。入力の【機関投資家の需給観測】は「調べる観点」であって事実ではない。直接の証拠（投資部門別など）が入力にある範囲だけを述べ、無ければ「保留」と書く。
 - 該当イベントが無い需給変化のみ、テーマ・ニュース・業種特性で説明する。イベントが効いている場合は `jpx_short_selling_breakdown_analysis` や `false_positive_risks` でその旨を明記する。
 
 ## 支配的マクロ背景のレジーム裁定（重要）
@@ -545,6 +547,9 @@ def build_user_prompt(
     effective_baseline, baseline_source = effective_macro_context()
     house_view_block = build_house_view_prompt_block()
     event_calendar_block = build_event_calendar_prompt_block(target_date)
+    observation_block = build_observation_prompt_block(
+        target_date, get_events_for_date(target_date)
+    )
     sq_week_case_block = _build_sq_week_case_block(target_date)
     institutional_flow_block = build_institutional_flow_prompt_block(target_date)
     live_market_block = _live_market_block_for(target_date)
@@ -578,6 +583,8 @@ def build_user_prompt(
 {house_view_block}
 
 {event_calendar_block}
+
+{observation_block}
 
 {sq_week_case_block}
 

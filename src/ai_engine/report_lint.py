@@ -119,15 +119,21 @@ BALANCE_PREDICATE_NEGATIONS = [
     "ではない", "ではありません", "とは言えない", "とは限らない", "未確認", "要確認", "確認が必要",
     "と読まない", "と表現しない", "断定しない", "断定していない", "断定せず", "意味しない", "意味しません",
     "示さない", "示しません", "判断しない", "不明",
+    # 判断を保留・不可とする言い方（慎重に書いたレポートを「要修正」にしない。再レビュー R6-1）
+    "保留", "判定不可", "判断不可", "未検証", "言い切れ", "誤り", "誤っ",
     # 誤った見方として述べている（引用符の有無を問わない。「建玉が減ったと誤認しやすい」）
     "誤認", "誤解", "読み違", "短絡", "混同", "がち",
 ]
 # 同じ主張にあれば「どこに掛かるか決められない」として medium に下げる語（打ち消しに加えて）
+# 単独の「確認」は入れない（「減少したことを確認した」は断定。再レビュー R6-2）
 BALANCE_HEDGES = BALANCE_PREDICATE_NEGATIONS + [
-    "ない", "ません", "ではなく", "か否か", "かどうか", "可能性", "確認",
+    "ない", "ません", "ではなく", "か否か", "かどうか", "可能性", "確認待ち",
 ]
-# 述語を探すのをやめる別の主語（「空売り残高ではなく空売り比率が上昇した」の「上昇」は比率の述語）
-BALANCE_OTHER_SUBJECTS = ["比率", "代金", "株価", "シェア", "指数", "金利", "為替", "売買"]
+# 「ない」を含んでも強い断定の言い方。これがあれば保留の語があっても high
+BALANCE_STRONG_ASSERTIONS = ["に違いない", "余地はない", "余地がない", "疑いない", "間違いない", "ほかならない"]
+# 述語を探すのをやめる別の主語（「空売り残高ではなく空売り比率が上昇した」の「上昇」は比率の述語）。
+# 主語の助詞が付いたときだけ（「比率とともに上昇」「株価下落に伴い増加」は残高の述語。再レビュー R6-3）
+BALANCE_OTHER_SUBJECT = re.compile(r"(?:比率|代金|株価|シェア|指数|金利|為替|売買)(?:は|が|も)")
 # 「…」を誤った見方として引用している（「『空売り残高の減少』と誤認しやすい」）
 BALANCE_MISREADING_VERBS = ["誤認", "誤解", "読み違", "短絡", "混同", "と読まない", "がち"]
 # 空売りフローを「残高」と言い換えたときだけ検出する。信用残・貸借・空売り残高報告・
@@ -266,6 +272,8 @@ _SENTENCE_END = re.compile(r"(?<=[。！？])")
 # 「違いが」「偏りが」のような名詞＋主格の「が」では切らない（再レビュー R5-5）
 _CLAIM_BREAK = re.compile(
     r"(?<=[たるだ])が|(?<=ない)が|(?<=[高低強弱多良悪]い)が|(?<=大きい)が|(?<=小さい)が|一方|しかし|ただし|ものの"
+    # 理由の接続（「増加したので原因は不明」の「不明」は原因に掛かる。再レビュー R6-4）
+    r"|(?<=[たるいだ])(?:ので|ため)"
 )
 # 述語の打ち消しを探す範囲の終わり（「減少した（原因は分からない）」の括弧の中は別の主張）
 _NEGATION_WINDOW_END = "、，（("
@@ -286,9 +294,15 @@ def _cut(text: str, stops: str, start: int = 0) -> int:
     return len(text)
 
 
+# 述語が「し」で終わって次の内容に移るところ（「上昇し売りの主体の判断は保留」の「保留」は売りの主体に掛かる）
+_PREDICATE_HANDOFF = re.compile(r"し(?=[\u4e00-\u9fff\u30a0-\u30ff])")
+
+
 def _negation_window(text: str) -> str:
-    """述語から、その述語を直接打ち消し得る範囲（次の読点・括弧まで）。"""
-    return text[:_cut(text, _NEGATION_WINDOW_END)]
+    """述語から、その述語を直接打ち消し得る範囲（次の読点・括弧、または述語が次の内容に移るところまで）。"""
+    end = _cut(text, _NEGATION_WINDOW_END)
+    handoff = _PREDICATE_HANDOFF.search(text, 0, end)
+    return text[:handoff.start() + 1 if handoff else end]
 
 
 def _misread_quotes(claim: str) -> list[tuple[int, int]]:
@@ -327,13 +341,14 @@ def _claim_severity(claim: str, term: str) -> str:
         if any(a <= index < b for a, b in quoted) or _is_real_data(claim, index, term):
             continue
         rest = claim[index + len(term):]
-        stop = min([rest.find(o) for o in BALANCE_OTHER_SUBJECTS if o in rest] + [len(rest)])
+        other = BALANCE_OTHER_SUBJECT.search(rest)
+        stop = other.start() if other else len(rest)
         positions = [rest.find(p) for p in BALANCE_PREDICATES if 0 <= rest.find(p) < stop]
         if not positions:
             continue
         if any(n in _negation_window(rest[min(positions):]) for n in BALANCE_PREDICATE_NEGATIONS):
             continue
-        if any(h in claim for h in BALANCE_HEDGES):
+        if any(h in claim for h in BALANCE_HEDGES) and not any(a in claim for a in BALANCE_STRONG_ASSERTIONS):
             severity = severity or "medium"
         else:
             return "high"

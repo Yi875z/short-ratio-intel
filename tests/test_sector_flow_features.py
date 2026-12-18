@@ -242,7 +242,11 @@ def test_小型株に時価総額が無いだけなら時価総額加重の騰�
              market_cap=(None if i < 2 else 1010.0))
         for i in range(7)
     ]
-    prev = [_bar(str(1000 + i), 100.0, market_cap=(None if i < 2 else 1000.0)) for i in range(7)]
+    prev = [
+        _bar(str(1000 + i), 100.0, turnover=(1.0 if i < 2 else 1000.0),
+             market_cap=(None if i < 2 else 1000.0))
+        for i in range(7)
+    ]
 
     features = _only(compute_sector_features("2026-08-28", today, prev, master))
 
@@ -300,6 +304,36 @@ def test_時価総額も売買代金も無く大きさが分からなければ�
         for bar in bars.values():
             bar["Va"] = None
     assert _cap_ret(master, today, prev) is None
+
+
+def test_売買が成立したのに時価総額も売買代金も無い大型株があれば出さない():
+    """出来高・終値があるのに代金0扱いにすると、符号が逆のまま自己点検を通る（独立レビュー8）。"""
+    master, today, prev = _two_member_case()
+    for bars in (today, prev):
+        bars["1000"]["MktCap"] = None
+        bars["1000"]["Va"] = None
+    assert _cap_ret(master, today, prev) is None
+
+
+def test_時価総額の無い銘柄の売買代金は日ごとに割合を見る():
+    """当日は1%台でも前日に20%を占めていれば、大きさが分からないので出さない（独立レビュー8）。"""
+    master, today, prev = _two_member_case()
+    for bars in (today, prev):
+        bars["1000"]["MktCap"] = None
+    today["1000"]["Va"] = 1.2
+    today["2000"]["Va"] = 100.0
+    prev["1000"]["Va"] = 20.0
+    prev["2000"]["Va"] = 80.0
+    assert _cap_ret(master, today, prev) is None
+
+
+def test_両日とも売買の無い時価総額不明の銘柄は代表性の判定から外す():
+    """時価総額も出来高も終値も無い足（売買不成立）が毎日数銘柄ある（2026-12-18 実測）。"""
+    master, today, prev = _two_member_case()
+    master.append({"Code": "3000", "S33": "3650", "Mkt": "0111"})
+    today["3000"] = {"Code": "3000", "C": None, "Vo": None, "Va": None, "AdjC": None, "MktCap": None}
+    prev["3000"] = {"Code": "3000", "C": None, "Vo": None, "Va": None, "AdjC": None, "MktCap": None}
+    assert _cap_ret(master, today, prev) == pytest.approx(-3.5)
 
 
 def test_時価総額がそろっていれば売買代金が無くても計算する():

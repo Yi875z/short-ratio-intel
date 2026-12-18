@@ -317,12 +317,15 @@ def _exclusive_job(changes_quality: bool = True):
             quality_input_changes["count"] += 1
         yield
     finally:
-        if changes_quality:
-            quality_input_changes["count"] += 1
-            # 世代が変わっても、内側の90日履歴（10分）が古いままだとAIレポート画面の集計に残る
-            # （独立再レビュー 2026-12-18 F-4）。取得・判定・生成のあとは読み直させる
-            _cached_sector_history.clear()
-        save_job_lock.release()
+        try:
+            if changes_quality:
+                quality_input_changes["count"] += 1
+                # 世代が変わっても、内側の90日履歴（10分）が古いままだとAIレポート画面の集計に残る
+                # （独立再レビュー 2026-12-18 F-4）。取得・判定・生成のあとは読み直させる
+                _cached_sector_history.clear()
+        finally:
+            # キャッシュを捨てるのに失敗しても、ロックは必ず外す（独立再レビュー R-4）
+            save_job_lock.release()
 
 
 def _keep_inputs() -> None:

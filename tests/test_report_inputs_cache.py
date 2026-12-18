@@ -80,3 +80,17 @@ def test_jobs_that_change_data_also_drop_the_90_day_history(monkeypatch):
     with app_module._exclusive_job(changes_quality=False):
         pass
     assert cleared == [True]
+
+
+def test_lock_is_released_even_if_dropping_the_cache_fails(monkeypatch):
+    """キャッシュを捨てるのに失敗しても保存ロックは外す（独立再レビュー 2026-12-18 R-4）。"""
+    def broken():
+        raise RuntimeError("clear failed")
+
+    history = lambda *_a, **_k: None  # noqa: E731
+    history.clear = broken
+    monkeypatch.setattr(app_module, "_cached_sector_history", history)
+    with pytest.raises(RuntimeError):
+        with app_module._exclusive_job():
+            pass
+    assert not app_module.save_job_lock.locked()

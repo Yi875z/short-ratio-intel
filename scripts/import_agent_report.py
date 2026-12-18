@@ -95,11 +95,12 @@ def material_problem_for(input_text: str, report_date: str) -> str:
     if not data.replace(INPUT_END_MARKER, "").strip():
         return "データ節が空の"
     # prompt_builder が必ず書く分析対象日（2026-05〜）。行全体で1回だけ（本文だけ別の日・日付の重複を通さない）
-    dates = re.findall(r"^【分析対象日】:\s*(.*?)\s*$", data, flags=re.MULTILINE)
+    # 空白は行内だけ数える（\s だと空欄のとき改行を越えて次の行を値と読む。再レビュー R8-4）
+    dates = re.findall(r"^【分析対象日】:[ \t\u3000]*(.*?)[ \t\u3000]*$", data, flags=re.MULTILINE)
     if dates != [report_date]:
         return "データ節の分析対象日が違うか無い（または重複している）"
     # 照合の要になる市場全体の比率の行（公式値が無い日の参考値表記も中身として数える）
-    ratio = re.search(r"^【東証全体の空売り比率】:\s*(\S.*)$", data, flags=re.MULTILINE)
+    ratio = re.search(r"^【東証全体の空売り比率】:[ \t\u3000]*(\S.*)$", data, flags=re.MULTILINE)
     if ratio is None:
         return "データ節に東証全体の空売り比率の行が無い"
     return ""

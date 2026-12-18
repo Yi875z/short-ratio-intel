@@ -125,6 +125,9 @@ BALANCE_PREDICATE_NEGATIONS = [
     "確認する必要", "確認が必要", "確認してください", "確認中", "確認を要",
     # 誤った見方として述べている（引用符の有無を問わない。「建玉が減ったと誤認しやすい」）
     "誤認", "誤解", "読み違", "短絡", "混同", "がち",
+    # 「〜という解釈は誤りだ」も注意書き（「誤りはない」は強い断定のまま。再レビュー R8-3）
+    "という解釈は誤", "という見方は誤", "という判断は誤", "という読みは誤",
+    "との解釈は誤", "との見方は誤", "との判断は誤",
 ]
 # 同じ主張にあれば「どこに掛かるか決められない」として medium に下げる語（打ち消しに加えて）
 # 単独の「確認」は入れない（「減少したことを確認した」は断定。再レビュー R6-2）
@@ -303,11 +306,23 @@ def _cut(text: str, stops: str, start: int = 0) -> int:
 _PREDICATE_HANDOFF = re.compile(r"し(?=[\u4e00-\u9fff\u30a0-\u30ff])")
 
 
+# 打ち消しの対象が述語から別の事柄に移るところ（「増加した原因は確認中」の「確認中」は原因に掛かる。再レビュー R8-2）
+_TOPIC_SWITCH = re.compile(r"(?:原因|理由|背景|要因|主因|内訳|主体|詳細|経緯|規模|程度|持続性)(?:は|が|も|を)")
+# 打ち消しの形をした推量（「減少したのではないか」は減少の可能性を述べている。再レビュー R8-1）
+_RHETORICAL_NEGATION = re.compile(r"(?:ではない|ではありません|じゃない)(?:か|でしょうか|だろうか)")
+
+
 def _negation_window(text: str) -> str:
-    """述語から、その述語を直接打ち消し得る範囲（次の読点・括弧、または述語が次の内容に移るところまで）。"""
+    """述語から、その述語を直接打ち消し得る範囲（次の読点・括弧、述語が次の内容に移るところ、
+    打ち消しの対象が別の事柄に移るところまで）。推量の「ではないか」は打ち消しとして数えない。"""
     end = _cut(text, _NEGATION_WINDOW_END)
     handoff = _PREDICATE_HANDOFF.search(text, 0, end)
-    return text[:handoff.start() + 1 if handoff else end]
+    if handoff:
+        end = handoff.start() + 1
+    switch = _TOPIC_SWITCH.search(text, 0, end)
+    if switch:
+        end = switch.start()
+    return _RHETORICAL_NEGATION.sub("〓", text[:end])
 
 
 def _misread_quotes(claim: str) -> list[tuple[int, int]]:

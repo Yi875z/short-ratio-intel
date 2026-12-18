@@ -311,6 +311,41 @@ def check_institutional_flow_freshness(
     )]
 
 
+def check_sector_price_source(
+    latest_date: Optional[str],
+    reason: str = "",
+    today: Optional[date] = None,
+    stale_days: int = 5,
+) -> list[HealthIssue]:
+    """業種別株価指数（4象限判定の材料）が取得できているかを見る。
+
+    取得は fail-soft で、失敗しても空のまま本処理が成功する。2026-12-18 に、取得元の
+    URL 変更で 2026-10-09 以前から毎日 404 だったのに誰も気づかなかったことが分かった。
+    latest_date は取得元から読めた最新日（続けて失敗したら None）。
+    """
+    today = today or date.today()
+    action = "src/macro_context/sector_price.py の SOURCE_URL を取得元の業種別株価ページで確認"
+    if latest_date is None:
+        return [HealthIssue(
+            severity="high",
+            area="業種別株価",
+            message=f"業種別株価指数を続けて取得できません（{reason or '理由不明'}）。4象限判定が抜けています",
+            action=action,
+        )]
+    try:
+        age = (today - datetime.strptime(latest_date, "%Y-%m-%d").date()).days
+    except ValueError:
+        return []
+    if age > stale_days:
+        return [HealthIssue(
+            severity="medium",
+            area="業種別株価",
+            message=f"業種別株価指数の取得元が {latest_date}（{age}日前）のままです",
+            action=action,
+        )]
+    return []
+
+
 def check_knowledge_sections(missing: dict[str, list[str]]) -> list[HealthIssue]:
     """AIに渡すナレッジの章が、Vault 側の見出し変更で抜けていないか。
 
@@ -421,6 +456,14 @@ def collect_health_issues(today: Optional[date] = None) -> list[HealthIssue]:
         ))
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"投資主体別の鮮度点検に失敗（処理は継続）: {exc}")
+
+    try:
+        from src.macro_context.sector_price import probe_source
+
+        latest, reason = probe_source()
+        issues.extend(check_sector_price_source(latest, reason, today))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"業種別株価の点検に失敗（処理は継続）: {exc}")
 
     try:
         from src.ai_engine.prompt_builder import missing_knowledge_sections

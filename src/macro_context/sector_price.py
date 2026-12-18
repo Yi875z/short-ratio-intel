@@ -5,7 +5,10 @@
 株価の反応と突き合わせて4象限で読むための材料を供給する。
 
 データ源: nikkei225jp.com が業種別株価ページ用に配信している履歴JS
-    https://nikkei225jp.com/_data/_nfsDATA/min/country_jp_gyo_past.js
+    https://nikkei225jp.com/_data/_nfsDATA/data/country_jp_gyo_past.js
+    （2026-12-18 に `/min/` から `/data/` へ移っていたことを確認。旧URLは404で、
+     少なくとも2026-10-09から毎日取得に失敗していた。fail-soft のため気づけず、
+     以後は pipeline_health.check_sector_price_source が自己点検で鳴らす）
     形式: GY[q]="YYYY/MM/DD,HH:MM,<33業種の指数値をカンマ区切り>";q++;
 
 業種の並び順は東証33業種の標準順で、`config/sectors.py` の SECTORS_S33 と一致することを
@@ -25,7 +28,7 @@ from loguru import logger
 
 from config.sectors import SECTORS_S33
 
-SOURCE_URL = "https://nikkei225jp.com/_data/_nfsDATA/min/country_jp_gyo_past.js"
+SOURCE_URL = "https://nikkei225jp.com/_data/_nfsDATA/data/country_jp_gyo_past.js"
 SOURCE_LABEL = "nikkei225jp.com 業種別株価指数"
 
 _HTTP_HEADERS = {
@@ -141,21 +144,44 @@ def build_sector_returns(
     return results
 
 
-def fetch_sector_returns(target_date: Optional[str] = None) -> list[dict]:
-    """業種別の前日騰落率を取得する。失敗時は空リスト（fail-soft）。"""
+def _fetch_history() -> tuple[dict[str, list[float]], str]:
+    """取得元から履歴を読む。失敗時は (空, 理由) を返し、例外は投げない。"""
     try:
         response = requests.get(SOURCE_URL, headers=_HTTP_HEADERS, timeout=_TIMEOUT_SECONDS)
     except requests.RequestException as e:
-        logger.warning(f"業種別株価指数の取得に失敗: {e}")
-        return []
+        return {}, f"{e}"
 
     if response.status_code != 200:
-        logger.warning(f"業種別株価指数の取得に失敗: HTTP {response.status_code}")
-        return []
+        return {}, f"HTTP {response.status_code}"
 
     history = _parse_history(response.text)
     if not history:
-        logger.warning("業種別株価指数を解析できませんでした（形式変更の可能性）")
+        return {}, "解析できませんでした（形式変更の可能性）"
+    return history, ""
+
+
+def probe_source(attempts: int = 2) -> tuple[Optional[str], str]:
+    """自己点検用。取得元から読めた最新日と、読めなかった理由を返す。
+
+    attempts 回続けて失敗したときだけ (None, 最後の理由) を返す。
+    一時的な通信エラー1回で鳴らさないための再試行。
+    """
+    reason = ""
+    for _ in range(max(1, attempts)):
+        history, reason = _fetch_history()
+        if history:
+            return max(history), ""
+    return None, reason
+
+
+def fetch_sector_returns(target_date: Optional[str] = None) -> list[dict]:
+    """業種別の前日騰落率を取得する。失敗時は空リスト（fail-soft）。"""
+    history, reason = _fetch_history()
+    if not history:
+        if reason.startswith("解析"):
+            logger.warning(f"業種別株価指数を{reason}")
+        else:
+            logger.warning(f"業種別株価指数の取得に失敗: {reason}")
         return []
 
     results = build_sector_returns(history, target_date)

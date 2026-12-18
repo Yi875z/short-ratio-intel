@@ -136,6 +136,58 @@ def test_fetch_parses_real_format(monkeypatch):
     assert rows[0]["change_pct"] == pytest.approx(1.0)
 
 
+def test_source_url_points_to_data_directory():
+    """2026-12-18: 旧 /min/ は404。取得元の業種別株価ページが読む /data/ を使う。"""
+    assert sector_price.SOURCE_URL.endswith("/_nfsDATA/data/country_jp_gyo_past.js")
+    assert "/min/" not in sector_price.SOURCE_URL
+
+
+def test_probe_source_returns_latest_date(monkeypatch):
+    monkeypatch.setattr(
+        sector_price.requests, "get",
+        lambda *a, **k: _FakeResponse(200, SAMPLE_JS),
+    )
+
+    assert sector_price.probe_source() == ("2026-08-10", "")
+
+
+def test_probe_source_retries_once_before_giving_up(monkeypatch):
+    calls = []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        return _FakeResponse(503) if len(calls) == 1 else _FakeResponse(200, SAMPLE_JS)
+
+    monkeypatch.setattr(sector_price.requests, "get", flaky)
+
+    assert sector_price.probe_source() == ("2026-08-10", "")
+    assert len(calls) == 2
+
+
+def test_probe_source_reports_reason_after_consecutive_failures(monkeypatch):
+    calls = []
+
+    def always_404(*a, **k):
+        calls.append(1)
+        return _FakeResponse(404)
+
+    monkeypatch.setattr(sector_price.requests, "get", always_404)
+
+    assert sector_price.probe_source() == (None, "HTTP 404")
+    assert len(calls) == 2
+
+
+def test_probe_source_reports_network_error(monkeypatch):
+    def boom(*a, **k):
+        raise sector_price.requests.ConnectionError("boom")
+
+    monkeypatch.setattr(sector_price.requests, "get", boom)
+
+    latest, reason = sector_price.probe_source()
+    assert latest is None
+    assert "boom" in reason
+
+
 # ------------------------------------------------------------------
 # 4象限
 # ------------------------------------------------------------------

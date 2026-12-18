@@ -14,6 +14,7 @@ from src.macro_context.pipeline_health import (
     check_breakdown_gaps,
     check_calendar_coverage,
     check_data_freshness,
+    check_sector_price_source,
     check_validation_staleness,
     format_health_block,
     has_blocking_issues,
@@ -233,3 +234,34 @@ def test_件数が多いときは打ち切って残数を示す():
 
     assert "自己点検: 12件" in block
     assert "ほか9件" in block
+
+
+# ------------------------------------------------------------------
+# 業種別株価指数（2026-12-18: URL変更で2ヶ月以上404のまま気づけなかった）
+# ------------------------------------------------------------------
+def test_sector_price_unreachable_is_high():
+    issues = check_sector_price_source(None, "HTTP 404", date(2026, 12, 18))
+
+    assert len(issues) == 1
+    assert issues[0].severity == "high"
+    assert issues[0].area == "業種別株価"
+    assert "HTTP 404" in issues[0].message
+    assert not issues[0].blocking  # 本処理は止めない
+
+
+def test_sector_price_fresh_is_silent():
+    assert check_sector_price_source("2026-12-18", "", date(2026, 12, 18)) == []
+    # 週末・連休明けの数日は鳴らさない
+    assert check_sector_price_source("2026-12-12", "", date(2026, 12, 17)) == []
+
+
+def test_sector_price_stale_source_is_medium():
+    issues = check_sector_price_source("2026-12-01", "", date(2026, 12, 18))
+
+    assert len(issues) == 1
+    assert issues[0].severity == "medium"
+    assert "2026-12-01" in issues[0].message
+
+
+def test_sector_price_bad_date_is_ignored():
+    assert check_sector_price_source("not-a-date", "", date(2026, 12, 18)) == []

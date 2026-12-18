@@ -41,6 +41,11 @@ from src.macro_context.event_calendar import (
     get_events_for_month,
 )
 from src.macro_context.house_view import load_house_view_for_edit, store_house_view
+from src.macro_context.institutional_observations import (
+    OBSERVATION_DISCLAIMER,
+    build_observation_set,
+    observation_set_for_date,
+)
 from src.macro_context.institutional_flow import diagnose_connection, fetch_investor_flow
 from src.macro_context.market_quotes import (
     fetch_nikkei_ohlc_history,
@@ -465,7 +470,9 @@ def _chip_colors(e) -> tuple[str, str]:
     return "#e8f0fb", "#1f5fa8"       # 青: 米国マクロ
 
 
-def _build_calendar_html(year: int, month: int, by_day: dict, highlight) -> str:
+def _build_calendar_html(
+    year: int, month: int, by_day: dict, highlight, periods_by_day: dict | None = None
+) -> str:
     """月間カレンダーのHTMLを生成する（日曜始まり・イベントチップ付き）。"""
     import calendar as _cal
 
@@ -496,6 +503,15 @@ def _build_calendar_html(year: int, month: int, by_day: dict, highlight) -> str:
             cell_bg = "#fffbe6" if is_anchor else "#fff"
             border = "2px solid #f1c40f" if is_anchor else "1px solid #ddd"
             chips = []
+            for p in (periods_by_day or {}).get(day, []):
+                tooltip = f"[観測期間] {p.label()} — {p.note}（注文の予定ではない）"
+                chips.append(
+                    f"<div title=\"{_cal_html_attr(tooltip)}\" "
+                    f"style='font-size:10px;margin:1px 0;padding:1px 3px;border-radius:3px;"
+                    f"border:1px dashed #b9770e;color:#7e5109;white-space:nowrap;overflow:hidden;"
+                    f"text-overflow:ellipsis;background:repeating-linear-gradient(45deg,#fef5e7,"
+                    f"#fef5e7 4px,#fff 4px,#fff 8px);'>{_cal_html_text(p.name)}</div>"
+                )
             for e in by_day.get(day, []):
                 bg, fg = _chip_colors(e)
                 star = "★" if e.importance == "high" else ""
@@ -902,7 +918,9 @@ def _render_market_data_tab() -> None:
 
 def _render_calendar_tab(selected_date: str) -> None:
     """月間の市場イベント・カレンダーを中央に表示する（サイドバー一覧と併存）。"""
-    from datetime import date, datetime
+    from datetime import date, datetime, timedelta
+
+    from src.macro_context.exchange_calendar import is_session
 
     st.subheader("📅 市場イベント・カレンダー（月間）")
     st.caption(
@@ -944,12 +962,25 @@ def _render_calendar_tab(selected_date: str) -> None:
     for e in events:
         by_day.setdefault(e.event_date.day, []).append(e)
 
-    st.markdown(_build_calendar_html(year, month, by_day, anchor), unsafe_allow_html=True)
+    observations = build_observation_set(year, month, events)
+    periods_by_day: dict[int, list] = {}
+    for p in observations.periods:
+        d = p.start
+        while d <= p.end:
+            if d.year == year and d.month == month and is_session(d, p.market):
+                periods_by_day.setdefault(d.day, []).append(p)
+            d += timedelta(days=1)
+
+    st.markdown(
+        _build_calendar_html(year, month, by_day, anchor, periods_by_day), unsafe_allow_html=True
+    )
     st.caption(
         "🟧 実売買（パッシブ需給の集中日） ／ 🟩 発効 ／ ⬜ 発表・基準・ウォッチ ／ "
-        "🟪 SQ・ロール ／ 🟥 日本マクロ ／ 🟦 米国マクロ　｜　★=重要度high　｜　"
-        "黄枠=分析日　｜　チップにカーソルを乗せると詳細"
+        "🟪 SQ・ロール ／ 🟥 日本マクロ ／ 🟦 米国マクロ ／ ▨ 観測期間（注文の予定ではない）"
+        "　｜　★=重要度high　｜　黄枠=分析日　｜　チップにカーソルを乗せると詳細"
     )
+    with st.expander(f"🔎 {month}月に調べること（需給観測・観測専用）", expanded=False):
+        _render_observation_set(observations)
 
     if events:
         with st.expander("この月のイベント一覧（テキスト）", expanded=False):
@@ -992,6 +1023,35 @@ def _render_sidebar_event_calendar(target_date: str) -> None:
                 f"（{e.relation_label(target)}・{e.region}{phase}）  \n{e.name}",
                 help=e.note,
             )
+
+
+def _render_observation_set(obs) -> None:
+    """需給観測の観点を表示する（サイドバーと月間カレンダーで共通）。"""
+    st.caption(OBSERVATION_DISCLAIMER)
+    rules = [(f"{obs.month}月: {obs.month_rule.title}", obs.month_rule)]
+    if obs.quarter_rule:
+        rules.append((obs.quarter_rule.title, obs.quarter_rule))
+    rules.extend((r.title, r) for r in obs.event_rules)
+    for title, rule in rules:
+        st.markdown(f"**{title}**  \n" + "  \n".join(f"・{line}" for line in rule.lines()))
+    if obs.periods:
+        st.markdown(
+            "**観測期間（注文の予定ではない）**  \n"
+            + "  \n".join(f"・{p.label()}" for p in obs.periods)
+        )
+
+
+def _render_sidebar_observations(target_date: str) -> None:
+    """サイドバーに対象日の月の需給観測（観測専用）を表示する。AIへの入力と同じ関数で作る。"""
+    from datetime import datetime
+
+    try:
+        target = datetime.strptime(target_date, "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return
+    obs = observation_set_for_date(target, get_events_for_date(target_date))
+    with st.expander(f"🔎 今月の需給観測（{target.month}月・観測専用）", expanded=False):
+        _render_observation_set(obs)
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -1145,6 +1205,7 @@ def _sidebar() -> str | None:
         if selected_date:
             st.divider()
             _render_sidebar_event_calendar(selected_date)
+            _render_sidebar_observations(selected_date)
 
         _render_sidebar_knowledge_freshness()
 

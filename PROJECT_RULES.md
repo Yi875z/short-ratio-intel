@@ -4,8 +4,9 @@
 > 本ファイルへの参照のみを記載し、ルール本文を複製しないこと。
 > 新しいAIエージェントを導入する場合も、そのエージェントの規約ファイルから本ファイルを参照させるだけでよい。
 
-- 最終更新: 2026-12-17（ログインを bcrypt から Streamlit の st.login＋Cloudflare Access へ変更）
-- 前の更新: 2026-10-01（AIレポートの書き手を ChatGPT Pro の dots へ。Drive 受け渡し・検証付き取り込み。テスト基準523件）
+- 最終更新: 2026-12-18（機関投資家の需給観測チェックリストを追加。予定・季節を売買の証拠にしない規約と lint）
+- 前の更新: 2026-12-17（ログインを bcrypt から Streamlit の st.login＋Cloudflare Access へ変更）
+- 2026-10-01（AIレポートの書き手を ChatGPT Pro の dots へ。Drive 受け渡し・検証付き取り込み。テスト基準523件）
 - 前々回: 2026-09-30（AIレポートを19項目へ再編・ナレッジを章抽出へ・業種行に自己比と売買代金シェア・表現lint追加・自己点検3件追加。既定モデルを 3.6 へ戻し 3.8 は不採用。全モデル 503 時の巡回やり直しと Worker 重複起動のガード。テスト基準を497件へ更新）
 - 前回: 2026-09-03（JPXの公開範囲を実測し直して訂正＝一覧は当月全営業日・アーカイブは過去12ヶ月全営業日。内訳欠測の検知2経路化、breakdown_source 列の追加）
 - 対象プロジェクト: short-ratio-intel（JPX空売り比率の取得・分析・Gemini AIレポート生成 Streamlit アプリ）
@@ -248,6 +249,15 @@
   画面の色分けは `category`（macro / derivatives / index_rebalance / dividend / politics / gpif_watch）、
   指標の判別は `kind`（fomc / boj / cpi / sq / roll / tankan …）を使う。`event_calendar.py` は空売り用の窓口
   （対象日の前後窓・相対日・空売りの解釈ルール）だけを持つ。
+- **機関投資家の需給観測（2026-12-18〜、OBSERVATION_ONLY）**:
+  `src/macro_context/institutional_observations.py`（本アプリ専用・JPX へは同期しない）に、月別・イベント別の
+  「調べること／比べるもの／反証／必要な証拠」と、観測期間（東証の期末・新年度入り、米国の年末5＋年始2営業日）を置く。
+  出典は ai-knowledge `docs/invest/institutional_calendar.md` を公開可能な検証手順に書き直したもの。
+  **予定や季節は売買の証拠ではない**。主体（HF・年金・ディーラー等）や方向は、入力に直接の証拠が無ければ「保留」と書かせる
+  （プロンプトの解釈ルールと `report_lint` の `entity_flow_asserted`。lint は警告のみで掲載は止めない）。
+  観測期間の営業日は `exchange_calendar.is_session` で数え、計算できない年は作らない（推測で埋めない）。
+  画面（サイドバー・月間カレンダー）と AI（dots・Gemini 共通の `build_user_prompt`）は同じ関数から作る。
+  欠けは `pipeline_health.check_observation_rules` が鳴らす。
 - 詳細な運用手順は `docs/operation_manual.md`、クラウド環境の再構築は `DEPLOY.md` を正とする。
 
 ---

@@ -144,32 +144,39 @@ SHORT_COVER_HEDGES = ["候補", "可能性", "推測", "かもしれ", "とは�
 # 予定・季節だけを根拠に、特定の主体の売買を断定した文（需給観測は OBSERVATION_ONLY）。
 # 海外投資家・海外勢は JPX 投資部門別の実集計があるので対象外（鮮度は別の lint が見る）。
 # 判定の単位は「主体の範囲」。文（。）の中で、主体から次の主体（別の投資部門を含む）の手前まで
-# を1つの範囲とし、逆接（だが・一方 等）で区切った区間ごとに保留語を確かめる。売買の述語は
-# 実行を表す活用形（売った・売り越して 等）だけを拾い、名詞の「買い戻しを見送った」は拾わない。
-# 否定は述語に直接続く形（ていない・ておらず・てはいない・ず 等）だけを見る。正規表現の足し引きで
-# 見逃しと誤検知が入れ替わった（2026-12-18 の独立レビュー3回）ため、関数で範囲を区切る。
+# を1つの範囲とする。別の主体は「主体名＋が/は」の形だけで区切り、「銀行株を」「投信を」では切らない。
+# 売買の述語は実行を表す活用形（売った・売り越して・売りました・売却し、等）だけを拾い、名詞の
+# 「買い戻しを見送った」は拾わない。否定は述語に直接続く形だけを見る。保留語は、述語より前（主体の
+# 同定の保留）か、述語に直接続く引用（〜とみられる・〜かどうか）か、述語から次の読点までにある場合に
+# 限って効かせる（「買った、規模は未確認」の未確認は売買そのものに掛からない）。
+# 正規表現の足し引きで見逃しと誤検知が入れ替わった（2026-12-18 の独立レビュー4回）ため、関数で範囲を区切る。
 ENTITY_FLOW_SUBJECTS = re.compile(
     r"ヘッジファンド|HF|CTA|年金|GPIF|投資銀行|ディーラー|プライムブローカー|マルチマネジャー"
 )
 # 範囲の区切りになる別の主体（投資部門別の表記）。海外投資家・海外勢は実集計があるので対象外。
 _OTHER_ENTITIES = (
-    r"海外勢|海外投資家|外国人|個人|事業法人|証券自己|自己勘定|信託|投信|投資信託|生保|損保|銀行"
+    r"海外勢|海外投資家|外国人|個人|事業法人|証券自己|自己|信託|投信|投資信託|生保|損保|銀行"
 )
-_ENTITY_BOUNDARY = re.compile(ENTITY_FLOW_SUBJECTS.pattern + "|" + _OTHER_ENTITIES)
-_CONTRAST = re.compile(r"だが|けれど|一方|ものの|しかし|ただし|が、")
+_ENTITY_BOUNDARY = re.compile(
+    r"(?:" + ENTITY_FLOW_SUBJECTS.pattern + "|" + _OTHER_ENTITIES + r")"
+    r"(?:（[^）]{0,40}）|[^。、をでに（）]){0,8}?(?:が|は)"
+)
 # 主体の直後の助詞（説明の括弧書きは長さに数えない）
 _ENTITY_HEAD = re.compile(
     r"(?:" + ENTITY_FLOW_SUBJECTS.pattern + r")(?:（[^）]{0,40}）|[^。（）]){0,8}?(?:が|は)"
 )
-_E = r"(?:た|て|ず|な(?:い|かった)|ません)"
+_E = r"(?:た|て|ず|な(?:い|かった)|ませ(?:ん|んでした)|ま(?:す|した)|(?=、))"
 ENTITY_FLOW_PREDICATE = re.compile(
     r"(?:売り越し|買い越し)に転じ" + _E
     + r"|(?:売却し|売り越し|買い越し|買い戻し|空売りし|売りを出し|売り浴びせ|買いを入れ)" + _E
     + r"|(?:売っ|買っ|手仕舞っ|売りに動い|買いに動い)(?:た|て)|売り込ん(?:だ|で)"
+    + r"|(?:売り|買い)ま(?:す|した|せん)"
 )
 # 「〜して」に直接続く否定（売り越していない・買い越しておらず・買い戻してはいない 等）
-_TE_NEGATION = re.compile(r"(?:は|も)?(?:い(?:な|ませ|ず)|おらず|おりませ|な[いか])")
-# 主張を弱める語（区間にあれば断定ではない）。肯定の「断定できる」、伝聞の「報じられた」は含めない。
+_TE_NEGATION = re.compile(r"(?:は|も)?(?:い(?:な|ませ|ず)|おら[ずぬん]|おりませ|な[いかく])")
+# 述語の後ろで保留語を探す範囲の終わり（読点・中黒・逆接）
+_CLAUSE_BREAK = re.compile(r"[、・，,]|だが|けれど|一方|ものの|しかし|ただし")
+# 主張を弱める語。肯定の「断定できる」、伝聞の「報じられた」は含めない。
 ENTITY_FLOW_HEDGES = SHORT_COVER_HEDGES + [
     "推定", "保留", "仮説", "とは限らない", "断定できない", "断定できず", "断定できません", "断定しない",
     "か不明", "かは不明", "未確認", "か否か", "かどうか", "とみられ", "模様", "との見方",
@@ -178,11 +185,22 @@ ENTITY_FLOW_HEDGES = SHORT_COVER_HEDGES + [
 
 def _predicate_negated(sentence: str, m: re.Match) -> bool:
     word = m.group(0)
-    if word.endswith(("ず", "ない", "なかった", "ません")):
+    if word.endswith(("ず", "ない", "なかった", "ません", "ませんでした")):
         return True
     if word.endswith(("て", "で")):
         return bool(_TE_NEGATION.match(sentence, m.end()))
     return False
+
+
+def _predicate_hedged(sentence: str, start: int, m: re.Match, span_end: int) -> bool:
+    before = sentence[start:m.start()]
+    if any(h in before for h in ENTITY_FLOW_HEDGES):
+        return True
+    rest = sentence[m.end():span_end]
+    if not rest.startswith(("と", "か")):
+        cut = _CLAUSE_BREAK.search(rest)
+        rest = rest[:cut.start()] if cut else rest
+    return any(h in m.group(0) + rest for h in ENTITY_FLOW_HEDGES)
 
 
 def _entity_flow_assertions(text: str) -> list[str]:
@@ -195,19 +213,13 @@ def _entity_flow_assertions(text: str) -> list[str]:
             head = _ENTITY_HEAD.match(sentence, subject.start(), span_end)
             if not head:
                 continue
-            # 逆接で区間に分け、区間ごとに述語と保留語を見る
-            cuts = [head.end()] + [
-                c.start() for c in _CONTRAST.finditer(sentence, head.end(), span_end)
-            ] + [span_end]
-            for i in range(len(cuts) - 1):
-                seg_start = subject.start() if i == 0 else cuts[i]
-                segment = sentence[seg_start:cuts[i + 1]]
-                if any(h in segment for h in ENTITY_FLOW_HEDGES):
+            for m in ENTITY_FLOW_PREDICATE.finditer(sentence, head.end(), span_end):
+                if _predicate_negated(sentence, m):
                     continue
-                for m in ENTITY_FLOW_PREDICATE.finditer(sentence, cuts[i], cuts[i + 1]):
-                    if not _predicate_negated(sentence, m):
-                        found.append(segment)
-                        break
+                if _predicate_hedged(sentence, subject.start(), m, span_end):
+                    continue
+                found.append(sentence[subject.start():span_end])
+                break
     return found
 
 # 投資主体別データに【鮮度注意】が付いた日に、それを裏付けとして使った文。

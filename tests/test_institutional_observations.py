@@ -205,3 +205,36 @@ def test_lint_entity_flow_third_review_cases():
         assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
     for text in ENTITY_FLOW_ALLOWED_3RD:
         assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+
+
+ENTITY_FLOW_FLAGGED_4TH = [
+    "HFが銀行株を買った。",
+    "CTAは投信を売った。",
+    "HFは自己勘定で売った。",
+    "年金は信託銀行株を買った。",
+    "HFは個人向け国債を売った。",
+    "CTAが先物を売り越しました。",
+    "HFは先物を売却し、撤退した。",
+    "年金が売りました。",
+    "年金が買った、規模は未確認。",
+    "HFは売ったが、規模は未確認。",
+    "HFが売った・規模は未確認。",
+]
+ENTITY_FLOW_ALLOWED_4TH = [
+    "HFは推定だが、先物を売った。",
+    "HFが売ったとの情報が、まだ未確認だ。",
+    "HFが売ったとの見方が、広がった。",
+    "HFは売り越してなく、横ばいだ。",
+    "HFは売り越しておらぬ。",
+    "年金は売り越しておりません。",
+    "年金は売りませんでした。",
+    "HFは様子見、銀行は買った。",
+]
+
+
+def test_lint_entity_flow_fourth_review_cases():
+    """4回目の独立レビュー（2026-12-18）の例。別主体は「名＋が/は」で区切り、保留語は掛かる範囲だけで見る。"""
+    for text in ENTITY_FLOW_FLAGGED_4TH:
+        assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+    for text in ENTITY_FLOW_ALLOWED_4TH:
+        assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text

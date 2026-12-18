@@ -166,7 +166,7 @@ Markdownのコードブロック（```）は使わず、純粋なJSONのみを�
 - 移動平均線・RSI などテクニカル指標は入力に無い。売買の撤退ラインや目標水準を作らない（売買推奨ではない）
 - 「必ず」「完全に」「確実」「壊滅的」「歴史的」「持続不可能」「反発確率○%」などの過剰確信・誇張表現を避け、条件付きで表現する
 - 機械判定の `confidence` が low の日は、結論も「〜の可能性」「〜寄り」に留め、「反転した」「決着した」と書かない
-- 空売り比率の低下は「新規の空売りが減った」ことであり、それだけで「買い戻し（ショートカバー）が起きた」「ショートポジションが解消された」とは言えない。
+- 空売り比率の低下が直接示すのは「市場売買代金に占める空売り代金の割合が下がった」ことだけである。分母（市場売買代金）が大きく増えれば、空売り代金が増えても比率は下がる。空売り代金の増減は【空売り代金と市場売買代金の変化】で別に確かめる。比率の低下だけから「新規の空売りが減った」「買い戻し（ショートカバー）が起きた」「ショートポジションが解消された」とは言えない。
   空売り比率から建玉・残高・ポジションの量は分からない。ショートカバーは株価上昇と組み合わせた「候補」として書く
 - 各欄の字数上限（スキーマの description）を守る。同じ事実を複数の欄で繰り返さない
 - `confirmation_conditions` には、翌営業日以降に確認すべき再現性・継続性の条件を具体的に書く
@@ -209,7 +209,7 @@ Markdownのコードブロック（```）は使わず、純粋なJSONのみを�
   - 比率上昇 × 株価上昇 = 空売りの増加を買いがこなした（売り吸収の可能性）。
     ここを「高い空売り比率＝弱気」と読むのは誤り。売り方が劣勢な場面である可能性を先に検討する。
   - 比率上昇 × 株価下落 = 方向性売り優勢の可能性。ただし規制なし構成比が高ければヘッジ・裁定の混入を疑う。
-  - 比率低下 × 株価上昇 = ショートカバー「候補」。比率の低下は新規の空売りが減ったことで、買い戻しの証拠ではない。
+  - 比率低下 × 株価上昇 = ショートカバー「候補」。比率の低下は売買代金に占める空売りの割合が下がったことで、新規売りの減少や買い戻しの証拠ではない。
     空売り残高・信用売り残など入力に無いポジション側データで確認するまで「踏み上げ」「カバー主導」と断定しない。
   - 比率低下 × 株価下落 = 売り圧力は後退しているが買いが不在の可能性。売り方の撤退を強気材料と即断しない。
 - 株価が「N/A」の業種は騰落率を取得できていない。その業種では象限を断定せず、比率のみの解釈に留める。
@@ -404,6 +404,17 @@ def _safe_sector_returns(target_date: str) -> dict:
         return {}
 
 
+def _market_ratio_line(today_summary: dict) -> str:
+    """東証全体の比率の行。公式の市場全体データが無い日は、業種の単純平均を東証全体と呼ばない。"""
+    ratio = today_summary.get("market_ratio", "N/A")
+    if today_summary.get("market_source", "market_total") == "market_total":
+        return f"【東証全体の空売り比率】: {ratio}%"
+    return (
+        "【東証全体の空売り比率】: 未取得（公式の市場全体データなし）。"
+        f"参考値として33業種の単純平均 {ratio}%（売買代金で重み付けしていないため、東証全体の値として扱わない）"
+    )
+
+
 def build_user_prompt(
     target_date: str,
     today_summary: dict,
@@ -554,6 +565,7 @@ def build_user_prompt(
     institutional_flow_block = build_institutional_flow_prompt_block(target_date)
     live_market_block = _live_market_block_for(target_date)
     pressure_regime_block = build_pressure_regime_prompt_block(target_date)
+    market_ratio_line = _market_ratio_line(today_summary)
 
     market_context = build_market_context_bundle(
         target_date=target_date,
@@ -602,7 +614,7 @@ def build_user_prompt(
 
 {f'【本日の追加ニュース】:{extra_news}' if extra_news else ''}
 
-【東証全体の空売り比率】: {today_summary.get('market_ratio', 'N/A')}%
+{market_ratio_line}
 
 {pressure_regime_block}
 

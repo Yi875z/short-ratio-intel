@@ -148,7 +148,7 @@ def test_quadrants_cover_all_four_combinations():
 
 
 def test_quadrant_does_not_assert_short_covering():
-    """比率の低下は新規の空売りが減っただけ。「主導」「踏み上げ」と断定しない（2026-09-30）。"""
+    """比率の低下は売買代金に占める空売りの割合が下がっただけ。「主導」「踏み上げ」と断定しない（2026-09-30）。"""
     for dod, pct in [(2.5, 1.2), (-2.5, 1.2)]:
         label = format_quadrant(dod, pct)
         assert "主導" not in label and "踏み上げ" not in label

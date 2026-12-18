@@ -99,5 +99,5 @@ def format_quadrant(short_ratio_dod: Optional[float], change_pct: Optional[float
     if short_ratio_dod < 0 and change_pct > 0:
         return "比率低下×株価上昇=ショートカバー候補（ポジション側データで要確認）"
     if short_ratio_dod < 0 and change_pct < 0:
-        return "比率低下×株価下落=売り圧力後退でも買い不在の可能性"
+        return "比率低下×株価下落=買い不在の可能性（空売り比率が下がっても株価は下落）"
     return ""

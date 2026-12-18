@@ -503,10 +503,30 @@ def skips_trading_day(prev_date: str, cur_date: str, trading_dates: set[str] | N
     """
     from datetime import date as _date
 
+    # 騰落銘柄数も同じ日に欠けると、手がかりだけでは欠けた営業日を休場日と区別できない。
+    # 計算上の東証カレンダーで営業日が挟まっていれば、それだけで隣接と見なさない
+    # （臨時休場は載らないので、その日は前日比を出さない側に倒れる）。
+    if _computed_tokyo_session_between(prev_date, cur_date):
+        return True
     if trading_dates and cur_date in trading_dates:
         return any(prev_date < d < cur_date for d in trading_dates)
     gap = (_date.fromisoformat(cur_date) - _date.fromisoformat(prev_date)).days
     return gap > _DOD_MAX_GAP_DAYS_WITHOUT_CALENDAR
+
+
+def _computed_tokyo_session_between(prev_date: str, cur_date: str) -> bool:
+    """計算上の東証カレンダーで、prev と cur の間（両端を除く）に営業日があるか。"""
+    from datetime import date as _date, timedelta as _timedelta
+
+    from src.macro_context.exchange_calendar import _FIRST_SUPPORTED_YEAR, is_session
+
+    day = _date.fromisoformat(prev_date) + _timedelta(days=1)
+    end = _date.fromisoformat(cur_date)
+    while day < end:
+        if day.year >= _FIRST_SUPPORTED_YEAR and is_session(day, "tokyo"):
+            return True
+        day += _timedelta(days=1)
+    return False
 
 
 def is_previous_trading_day(prev_date: str, cur_date: str) -> bool:

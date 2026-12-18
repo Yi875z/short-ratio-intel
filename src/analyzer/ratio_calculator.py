@@ -41,7 +41,12 @@ class RatioCalculator:
                 if not prev_row.empty:
                     prev_ratio = prev_row.iloc[0]["short_ratio_pct"]
 
-            dod = round(row["short_ratio_pct"] - prev_ratio, 2) if prev_ratio else None
+            # 前日の比率が 0% でも正当な値なので None・NaN だけを欠測とみなす
+            dod = (
+                round(row["short_ratio_pct"] - prev_ratio, 2)
+                if prev_ratio is not None and not pd.isna(prev_ratio)
+                else None
+            )
             zone = get_zone(row["short_ratio_pct"])
 
             sector_data.append({

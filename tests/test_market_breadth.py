@@ -111,13 +111,28 @@ def test_分割で値上がりしている銘柄を値下がりと誤判定し�
     assert counts.declining == 0
 
 
-def test_調整後終値が無ければ生の終値で比較する():
+def test_調整後終値が無ければ生の終値で比較しない():
+    """2026-12-18 独立レビュー5: 生値へのフォールバックは分割日に騰落を取り違えるのでやめた。"""
     master = _master(("1000", MARKET_CODE_PRIME))
     today = [{"Code": "1000", "C": 110}]
     prev = [{"Code": "1000", "C": 100}]
 
     counts = compute_breadth("2026-08-28", today, prev, master, MARKET_CODE_PRIME)
-    assert counts.advancing == 1
+    assert counts.advancing == 0
+    assert counts.not_compared == 1
+
+
+@pytest.mark.parametrize("missing", ["prev", "today"])
+def test_調整後終値が片側だけ欠けた銘柄は判定不能にする(missing):
+    """1→2分割で生値 100→51・調整後 50→51 の銘柄を、片側の生値で値下がりと数えない。"""
+    master = _master(("1000", MARKET_CODE_PRIME))
+    prev_bar = _bar("1000", 100.0, adj_close=50.0)
+    today_bar = _bar("1000", 51.0, adj_close=51.0)
+    (prev_bar if missing == "prev" else today_bar)["AdjC"] = None
+
+    counts = compute_breadth("2026-08-28", [today_bar], [prev_bar], master, MARKET_CODE_PRIME)
+    assert (counts.advancing, counts.declining, counts.unchanged) == (0, 0, 0)
+    assert counts.not_compared == 1
 
 
 # ----------------------------------------------------------------------

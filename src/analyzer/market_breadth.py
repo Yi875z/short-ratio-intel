@@ -328,11 +328,12 @@ def fetch_topix_change(
 
 # ----------------------------------------------------------------------
 def _adjusted_close(row: dict) -> Optional[float]:
-    """調整後終値を返す。無ければ生の終値にフォールバックする。"""
-    value = row.get("AdjC")
-    if value is None:
-        value = row.get("C")
-    return _as_float(value)
+    """調整後終値を返す。無ければ None（比べない）。
+
+    片側だけ生の終値に置き換えると、分割・併合の日に騰落を取り違える
+    （1→2分割で前日 AdjC が欠けると 100→51 を値下がりと数える）。欠けた銘柄は not_compared に入る。
+    """
+    return _as_float(row.get("AdjC"))
 
 
 def _as_float(value) -> Optional[float]:

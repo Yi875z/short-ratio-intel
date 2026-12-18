@@ -144,7 +144,7 @@
   流れ: 19:07 `daily_fetch.yml` が取得後に材料を Google Drive の `short_ratio_agent/` に置く（`scripts/publish_agent_bundle.py`。
   AI生成が失敗しても置く）→ 19:40 dots が `outputs/<日付>_report.json`（**システムが空で用意したファイル**）に書く →
   20:30・23:30 `agent_report_import.yml` が検証して保存（`scripts/import_agent_report.py --from-drive`。未記入なら何もしない）。
-  **dots には DB の資格情報を渡さない**。受け渡しは Drive だけ。検証（JSON・結論・注目業種3件・lint・品質）を通らない出力は載せない。
+  **dots には DB の資格情報を渡さない**。受け渡しは Drive だけ。検証（JSON・結論・注目業種3件・材料がそろっている〔空・途中切れ・別の日付でない〕）を通らない出力は載せない。lint と品質点検は警告として画面に出すだけで、保存は止めない。
   **Drive は利用者本人の OAuth・権限 drive.file**（このアプリが作ったファイルだけ）。サービスアカウントは個人のマイドライブに
   ファイルを作れない（容量が無い）ので使わない。dots が新しいファイルを作るとアプリから見えないため、空ファイルへ書かせる。
   資格情報は GitHub Secrets `GOOGLE_OAUTH_CLIENT_ID / _CLIENT_SECRET / _REFRESH_TOKEN`、手元は `.secrets/`（gitignore 済み）。

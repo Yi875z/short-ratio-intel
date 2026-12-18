@@ -23,6 +23,7 @@ scripts/import_agent_report.py
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -93,9 +94,14 @@ def material_problem_for(input_text: str, report_date: str) -> str:
     data = input_text[data_at:format_at].partition("\n")[2]
     if not data.replace(INPUT_END_MARKER, "").strip():
         return "データ節が空の"
-    # prompt_builder が必ず書く分析対象日（2026-05〜）。本文だけ別の日に入れ替わったものを通さない
-    if f"【分析対象日】: {report_date}" not in data:
-        return "データ節の分析対象日が違うか無い"
+    # prompt_builder が必ず書く分析対象日（2026-05〜）。行全体で1回だけ（本文だけ別の日・日付の重複を通さない）
+    dates = re.findall(r"^【分析対象日】:\s*(.*?)\s*$", data, flags=re.MULTILINE)
+    if dates != [report_date]:
+        return "データ節の分析対象日が違うか無い（または重複している）"
+    # 照合の要になる市場全体の比率の行（公式値が無い日の参考値表記も中身として数える）
+    ratio = re.search(r"^【東証全体の空売り比率】:\s*(\S.*)$", data, flags=re.MULTILINE)
+    if ratio is None:
+        return "データ節に東証全体の空売り比率の行が無い"
     return ""
 
 

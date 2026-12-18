@@ -182,3 +182,11 @@ def test_prompt_builder_swallows_fetch_errors(monkeypatch):
     monkeypatch.setattr(sector_price, "returns_by_sector_code", boom)
 
     assert prompt_builder._safe_sector_returns("2026-08-10") == {}
+
+
+def test_quadrant_does_not_infer_amounts_from_the_ratio():
+    """比率は割合なので、比率の上下だけで空売りの増加・後退を事実として書かない（独立再レビュー 2026-12-18 F-3）。"""
+    assert "空売りの増加を買いがこなした" not in format_quadrant(2.5, 1.2)
+    assert "実額で要確認" in format_quadrant(2.5, 1.2)
+    assert "売り圧力後退でも" not in format_quadrant(-2.5, -1.2)
+    assert "実額で要確認" in format_quadrant(-2.5, -1.2)

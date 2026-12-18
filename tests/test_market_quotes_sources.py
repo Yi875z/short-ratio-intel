@@ -33,7 +33,7 @@ def _payload(bars, market, price, start="2026-12-16 09:00", end="2026-12-16 15:3
 
 
 _BARS = [("2026-12-14 09:00", 58683.56), ("2026-12-15 09:00", None), ("2026-12-16 09:00", 58100.0)]
-_ITEM = ("日経平均(現物)", "^N225", "日本株", "pt")
+_ITEM = ("日経平均(現物)", "^N225", "日本株", "円")
 
 
 @pytest.mark.parametrize("market, now, live", [
@@ -350,9 +350,24 @@ def test_topix_quote_from_the_database(monkeypatch, rows, value, change):
 def test_prompt_states_the_time_of_each_value(monkeypatch):
     monkeypatch.setattr(mq, "_latest_nt_ratio", lambda: (15.37, "2026-12-15"))
     block = mq.build_market_quotes_prompt_block([
-        mq.Quote("日経平均(現物)", "^N225", "日本株", "pt", 58100.0, None, None, True, "", "12-16 13:39"),
+        mq.Quote("日経平均(現物)", "^N225", "日本株", "円", 58100.0, None, None, True, "", "12-16 13:39"),
         mq.Quote("S&P500", "^GSPC", "米国株", "pt", 6893.46, -91.12, -1.3, True, "", "2026-12-15"),
         mq._osaka_futures_unavailable(),
     ])
     assert "12-16 13:39 JST時点・終値ではない" in block and "2026-12-15 終値" in block
     assert "未取得（実測扱いせず断定しない）: 日経225先物(大取)" in block
+
+
+def test_nikkei_prices_are_in_yen_and_indices_in_points():
+    """日経平均と日経225先物（CME・大取）は円建ての価格、TOPIX と米国指数は指数ポイント。
+
+    画面のカードとAIへの実測ブロックは同じ value_text を使うので、ここで両方の単位が決まる。
+    """
+    units = {label: unit for label, _symbol, _cat, unit in mq.MARKET_INSTRUMENTS}
+    assert units["日経平均(現物)"] == "円"
+    assert units["日経225先物(CME円建)"] == "円"
+    assert mq._osaka_futures_unavailable().unit == "円"
+    for label in ("TOPIX", "ナスダック100", "S&P500", "NYダウ", "SOX半導体指数"):
+        assert units[label] == "pt"
+    quote = mq.Quote("日経平均(現物)", "^N225", "日本株", units["日経平均(現物)"], 60482.35, 716.39, 1.2, True)
+    assert quote.value_text == "60,482.35円"

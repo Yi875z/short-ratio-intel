@@ -70,7 +70,18 @@ def test_overwriting_a_report_records_the_new_writer(tmp_path, monkeypatch):
     assert saved.report_markdown == "# dots"
 
 
-@pytest.mark.parametrize("material", [None, "", "   \n"])
+def _material(day: str, complete: bool = True) -> str:
+    from src.ai_engine.agent_bundle import INPUT_END_MARKER
+
+    body = f"# 空売り比率レポート 材料 {day}\n\n【東証全体の空売り比率】: 40.51%\n"
+    return body + (f"\n{INPUT_END_MARKER}\n" if complete else "")
+
+
+@pytest.mark.parametrize("material", [
+    None, "", "   \n",
+    _material("2026-12-18", complete=False),  # 途中で切れている（独立再レビュー R-3）
+    _material("2026-12-17"),                  # 別の日の材料
+])
 def test_drive_import_without_material_is_not_saved(monkeypatch, material):
     """材料が無いと市場データを照合できないので保存しない（独立再レビュー 2026-12-18 F-2）。"""
     import sys
@@ -97,7 +108,7 @@ def test_drive_import_with_material_is_saved(monkeypatch):
     saved = []
     monkeypatch.setattr(drive_exchange, "fetch_agent_output", lambda day: _report())
     monkeypatch.setattr(drive_exchange, "ensure_agent_folders", lambda: type("F", (), {"inputs": "x"})())
-    monkeypatch.setattr(drive_exchange, "download_text", lambda *_: "【東証全体の空売り比率】: 40.51%")
+    monkeypatch.setattr(drive_exchange, "download_text", lambda *_: _material("2026-12-18"))
     monkeypatch.setattr(mod, "save_ai_report", lambda *a, **k: saved.append(a))
     monkeypatch.setattr(sys, "argv", ["import_agent_report.py", "--from-drive", "--date", "2026-12-18"])
     assert mod.main() == 0

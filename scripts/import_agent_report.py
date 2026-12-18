@@ -17,7 +17,7 @@ scripts/import_agent_report.py
 
 使い方:
     python -m scripts.import_agent_report --date 2026-09-29 --file <report.json> --input <input.md> --dry-run
-    python -m scripts.import_agent_report --date 2026-09-29 --file <report.json> --model chatgpt-dots
+    python -m scripts.import_agent_report --date 2026-09-29 --file <report.json> --input <input.md> --model chatgpt-dots
     python -m scripts.import_agent_report --from-drive                 # 本番（DB 最新日・Drive から）
 """
 from __future__ import annotations
@@ -39,6 +39,7 @@ from loguru import logger
 from src.ai_engine.gemini_client import _MIN_TOP_SECTORS, GeminiReportGenerator
 from src.ai_engine.report_lint import lint_report_markdown
 from src.ai_engine.report_quality import evaluate_report_quality
+from src.ai_engine.agent_bundle import INPUT_END_MARKER
 from src.ai_engine.report_renderer import render_report_markdown
 from src.storage.db import save_ai_report
 
@@ -69,6 +70,17 @@ def validate_agent_report(raw_text: str, report_date: str, input_text: str = "")
     lint = lint_report_markdown(markdown, input_text=input_text)
     quality = evaluate_report_quality(markdown, report.model_dump_json(), input_text=input_text)
     return report, markdown, lint, quality
+
+
+def material_problem_for(input_text: str, report_date: str) -> str:
+    """材料が照合に使えないときの理由を返す。使えるなら空文字。"""
+    if not (input_text or "").strip():
+        return "無いか空の"
+    if INPUT_END_MARKER not in input_text:
+        return "途中で切れている（終わりの印が無い）"
+    if f"材料 {report_date}" not in input_text.split("\n", 1)[0]:
+        return "別の日付のものである"
+    return ""
 
 
 def main() -> int:
@@ -105,11 +117,11 @@ def main() -> int:
             parser.error("--file と --date を指定するか、--from-drive を使う")
         raw = Path(args.file).read_text(encoding="utf-8-sig")
         input_text = Path(args.input).read_text(encoding="utf-8") if args.input else ""
-    if not input_text.strip() and not args.dry_run:
-        # 材料が無いと「入力にない市場データ」を照合できず、品質採点からも消える
-        # （保存後の再評価は入力なしで採点しない仕様のため）。照合できないまま載せない。
-        # 独立再レビュー 2026-12-18 F-2。
-        logger.error(f"{args.date} の材料（エージェントに渡した入力）が無いか空のため保存しない")
+    material_problem = material_problem_for(input_text, args.date)
+    if material_problem and not args.dry_run:
+        # 材料が無い・途中で切れている・別の日の材料だと「入力にない市場データ」を正しく照合できず、
+        # 保存後の再評価でもその検査は採点されない。照合できないまま載せない（独立再レビュー F-2・R-3）。
+        logger.error(f"{args.date} の材料が{material_problem}ため保存しない")
         return 1
     try:
         report, markdown, lint, quality = validate_agent_report(raw, args.date, input_text)

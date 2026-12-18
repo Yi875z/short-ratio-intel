@@ -249,16 +249,26 @@ def previous_business_day(calendar_rows: Iterable[dict], target_date: str) -> Op
     return previous[-1] if previous else None
 
 
+# J-Quants の営業日区分。0=非営業日 1=営業日 2=半日立会 3=非営業日（祝日取引あり）
+_VALID_HOLDIV = frozenset({"0", "1", "2", "3"})
+
+
 def calendar_covers(calendar_rows: Iterable[dict], start_date: str, end_date: str) -> bool:
-    """取引カレンダーが start〜end の全暦日を1日も欠かさず含むかを返す。
+    """取引カレンダーが start〜end の全暦日を、1日1行ずつ正しい営業日区分で含むかを返す。
 
     J-Quants の取引カレンダーは休場日も含めて毎日1行を返す（2026-12-18 実測）。
     途中の日が欠けると previous_business_day が1つ前の営業日を飛ばし、2営業日前との差を
     「前日比」として計算してしまう（騰落の符号が逆になりうる）。欠けがあれば計算しない。
+    営業日区分（HolDiv）が欠けた・知らない値の行、同じ日付の重複も同じ理由で不可とする。
     """
     from datetime import date as _date, timedelta as _timedelta
 
-    dates = {str(row.get("Date") or "")[:10] for row in calendar_rows}
+    dates: set[str] = set()
+    for row in calendar_rows:
+        iso = str(row.get("Date") or "")[:10]
+        if str(row.get("HolDiv")) not in _VALID_HOLDIV or iso in dates:
+            return False
+        dates.add(iso)
     try:
         day = _date.fromisoformat(start_date)
         end = _date.fromisoformat(end_date)

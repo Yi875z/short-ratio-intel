@@ -83,7 +83,7 @@ def test_system_prompt_describes_self_computed_returns():
     text = build_system_prompt()
     assert "自前計算" in text
     assert "同じ業種の株価指数の前日騰落率" not in text
-    assert "騰落率が入っている限り" in text
+    assert "両方入っていて" in text
 
 
 def test_source_label_says_it_is_not_the_official_index():

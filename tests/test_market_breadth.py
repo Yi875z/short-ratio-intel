@@ -272,3 +272,23 @@ def test_calendar_covers_rejects_bad_ranges():
 
     assert not calendar_covers([], "2026-12-18", "2026-12-17")
     assert not calendar_covers([], "bad", "2026-12-18")
+
+
+def test_calendar_covers_rejects_missing_or_unknown_holdiv():
+    """区分が欠けた日を休場扱いにして前営業日を飛ばさない（独立レビュー3）。"""
+    from src.analyzer.market_breadth import calendar_covers
+
+    base = [{"Date": d, "HolDiv": "1"} for d in ("2026-12-16", "2026-12-17", "2026-12-18")]
+    no_div = [base[0], {"Date": "2026-12-17"}, base[2]]
+    bad_div = [base[0], {"Date": "2026-12-17", "HolDiv": "9"}, base[2]]
+
+    assert not calendar_covers(no_div, "2026-12-16", "2026-12-18")
+    assert not calendar_covers(bad_div, "2026-12-16", "2026-12-18")
+
+
+def test_calendar_covers_rejects_duplicate_dates():
+    """同じ日の重複で同日同士を比べない（独立レビュー3）。"""
+    from src.analyzer.market_breadth import calendar_covers
+
+    rows = [{"Date": d, "HolDiv": "1"} for d in ("2026-12-16", "2026-12-17", "2026-12-17", "2026-12-18")]
+    assert not calendar_covers(rows, "2026-12-16", "2026-12-18")

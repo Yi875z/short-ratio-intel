@@ -14,6 +14,14 @@ def test_official_market_total_keeps_the_label():
 
 
 def test_sector_average_is_not_called_the_market_total():
-    line = pb._market_ratio_line({"market_ratio": 41.2, "market_source": "sector_average"})
+    line = pb._market_ratio_line({"market_ratio": 41.2, "market_source": "sector_average", "sector_count": 33})
     assert "未取得" in line and "33業種の単純平均 41.2%" in line
+
+
+def test_sector_average_states_the_real_number_of_sectors():
+    """欠測があるのに「33業種の平均」と書かない（最終再レビュー 2026-12-18 RR-6）。"""
+    line = pb._market_ratio_line({"market_ratio": 41.2, "market_source": "sector_average", "sector_count": 30})
+    assert "取得できた30業種の単純平均" in line and "3業種は欠測" in line and "33業種の単純平均" not in line
+    line = pb._market_ratio_line({"market_ratio": 41.2, "market_source": "sector_average"})
+    assert "業種数は未確認" in line
     assert "【東証全体の空売り比率】: 41.2%" not in line

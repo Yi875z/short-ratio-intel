@@ -409,9 +409,16 @@ def _market_ratio_line(today_summary: dict) -> str:
     ratio = today_summary.get("market_ratio", "N/A")
     if today_summary.get("market_source", "market_total") == "market_total":
         return f"【東証全体の空売り比率】: {ratio}%"
+    count = today_summary.get("sector_count")
+    if isinstance(count, int) and count >= 33:
+        basis = "33業種の単純平均"
+    elif isinstance(count, int) and count > 0:
+        basis = f"取得できた{count}業種の単純平均（33業種のうち{33 - count}業種は欠測）"
+    else:
+        basis = "取得できた業種の単純平均（業種数は未確認）"
     return (
         "【東証全体の空売り比率】: 未取得（公式の市場全体データなし）。"
-        f"参考値として33業種の単純平均 {ratio}%（売買代金で重み付けしていないため、東証全体の値として扱わない）"
+        f"参考値として{basis} {ratio}%（売買代金で重み付けしていないため、東証全体の値として扱わない）"
     )
 
 

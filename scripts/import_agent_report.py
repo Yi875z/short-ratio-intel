@@ -93,6 +93,9 @@ def material_problem_for(input_text: str, report_date: str) -> str:
     data = input_text[data_at:format_at].partition("\n")[2]
     if not data.replace(INPUT_END_MARKER, "").strip():
         return "データ節が空の"
+    # prompt_builder が必ず書く分析対象日（2026-05〜）。本文だけ別の日に入れ替わったものを通さない
+    if f"【分析対象日】: {report_date}" not in data:
+        return "データ節の分析対象日が違うか無い"
     return ""
 
 

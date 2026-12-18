@@ -308,8 +308,15 @@ _PREDICATE_HANDOFF = re.compile(r"し(?=[\u4e00-\u9fff\u30a0-\u30ff])")
 
 # 打ち消しの対象が述語から別の事柄に移るところ（「増加した原因は確認中」の「確認中」は原因に掛かる。再レビュー R8-2）
 _TOPIC_SWITCH = re.compile(r"(?:原因|理由|背景|要因|主因|内訳|主体|詳細|経緯|規模|程度|持続性)(?:は|が|も|を)")
-# 打ち消しの形をした推量（「減少したのではないか」は減少の可能性を述べている。再レビュー R8-1）
-_RHETORICAL_NEGATION = re.compile(r"(?:ではない|ではありません|じゃない)(?:か|でしょうか|だろうか)")
+# 打ち消しの形をした推量（「減少したのではないか」は減少の可能性を述べている。再レビュー R8-1）。
+# 「ではないから」は理由の説明なので打ち消しのまま（再レビュー R9-2）。
+# 「誤っていない」「誤りではない」は解釈を認めているので、「という解釈は誤」の注意書きに数えない（R9-1）
+_RHETORICAL_NEGATION = re.compile(
+    r"(?:ではない|ではありません|じゃない)(?:か(?!ら)|でしょうか|だろうか)"
+    r"|誤って(?:い|は)?(?:ない|ません)|誤りで(?:は)?(?:ない|ありません)"
+)
+# 「増減もその理由も確認できない」のように並べた対象は、打ち消しが両方に掛かる（再レビュー R9-3）
+_PARALLEL_BEFORE_SWITCH = re.compile(r"(?:も|と|や|および|及び)(?:その)?$")
 
 
 def _negation_window(text: str) -> str:
@@ -319,9 +326,10 @@ def _negation_window(text: str) -> str:
     handoff = _PREDICATE_HANDOFF.search(text, 0, end)
     if handoff:
         end = handoff.start() + 1
-    switch = _TOPIC_SWITCH.search(text, 0, end)
-    if switch:
-        end = switch.start()
+    for switch in _TOPIC_SWITCH.finditer(text, 0, end):
+        if not _PARALLEL_BEFORE_SWITCH.search(text, 0, switch.start()):
+            end = switch.start()
+            break
     return _RHETORICAL_NEGATION.sub("〓", text[:end])
 
 

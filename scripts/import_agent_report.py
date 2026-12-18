@@ -81,6 +81,8 @@ def material_problem_for(input_text: str, report_date: str) -> str:
     """材料が照合に使えないときの理由を返す。使えるなら空文字。"""
     if not (input_text or "").strip():
         return "無いか空の"
+    # CRLF の材料でも行末の \r を値に含めない（再レビュー R9-4）
+    input_text = input_text.replace("\r\n", "\n").replace("\r", "\n")
     if not input_text.rstrip().endswith(INPUT_END_MARKER):
         return "途中で切れている（終わりの印が末尾に無い）"
     if f"材料 {report_date}" not in input_text.split("\n", 1)[0]:

@@ -143,6 +143,16 @@ def test_drive_import_with_material_is_saved(monkeypatch):
     assert [a[0] for a in saved] == ["2026-12-18"]
 
 
+def test_material_with_crlf_line_endings_is_accepted():
+    """Drive から CRLF で届いても正しい材料は通し、空欄は拒否する（再レビュー R9-4）。"""
+    from scripts.import_agent_report import material_problem_for
+
+    good = _material("2026-12-18").replace("\n", "\r\n")
+    assert material_problem_for(good, "2026-12-18") == ""
+    empty = good.replace("【分析対象日】: 2026-12-18", "【分析対象日】:")
+    assert material_problem_for(empty, "2026-12-18") != ""
+
+
 def test_material_check_matches_the_bundle_headings():
     """材料の検査が見る見出しは、agent_bundle が実際に書く見出しと同じであること。"""
     import inspect

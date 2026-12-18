@@ -108,18 +108,22 @@ BALANCE_TERMS = ["残高", "建玉"]
 BALANCE_PREDICATES = [
     "減少", "増加", "増減", "変化", "解消", "積み上", "積み増", "膨ら", "溜ま", "残って", "残存",
     "水準", "減った", "増えた", "減って", "増えて", "縮小", "拡大", "買い戻され", "完了", "一巡",
+    "高止まり", "低下", "上昇", "横ばい", "残り",
 ]
 # 述語の直後でその述語を打ち消す言い方（「建玉の解消は識別できない」「残高の増減を断定できない」）
 BALANCE_PREDICATE_NEGATIONS = [
     "できない", "不能", "分からない", "わからない", "読み取れない", "ではない", "ではありません",
     "とは言えない", "とは限らない", "未確認", "要確認", "確認が必要", "と読まない", "と表現しない",
+    "できず", "断定し", "断定せ", "かは", "か否か", "かどうか",
+    # 誤った見方として述べている（引用符の有無を問わない。「建玉が減ったと誤認しやすい」）
+    "誤認", "誤解", "読み違", "短絡", "混同", "がち",
 ]
 # 「…」を誤った見方として引用している（「『空売り残高の減少』と誤認しやすい」）
 BALANCE_MISREADING_VERBS = ["誤認", "誤解", "読み違", "短絡", "混同", "と読まない", "がち"]
 # 空売りフローを「残高」と言い換えたときだけ検出する。信用残・貸借・空売り残高報告・
 # オプションの建玉残高・預金残高は実在する別のデータ名で、むしろ見に行くべきもの
 # （独立レビュー 2026-09-30 #5: 「信用取引残高」「Strike別建玉残高」を high で誤検知していた）。
-BALANCE_FLOW_SUBJECTS = ["空売り", "価格規制", "ショート", "売り方"]
+BALANCE_FLOW_SUBJECTS = ["空売り", "価格規制", "ショート", "売り方", "売り建"]
 BALANCE_ALLOWED_DATA_NAMES = ["信用", "貸借", "残高報告", "0.5%", "Strike", "オプション", "先物", "預金"]
 
 # 誇張。機械判定が NEUTRAL・確信度 low の日に「ベアからブルへ完全に反転」「流動性津波」と書いていた。
@@ -264,26 +268,72 @@ def _clauses(line: str) -> list[str]:
 
 
 _SENTENCE_END = re.compile(r"(?<=[。！？])")
-# 述語を見る範囲の終わり。読点・括弧・接続の「〜したが」で区切る（後ろの別の主張の否定語を拾わない）
-_PREDICATE_SPAN_END = re.compile(r"[、，「」『』（）()]|(?<=[たるいだ])が")
+# 文を別々の主張に分ける区切り（「〜したが」「一方」など）。後ろの主張の否定語で前の断定を許さない
+_CLAIM_BREAK = re.compile(r"(?<=[たるいだ])が|一方|しかし|ただし|ものの")
+_SEGMENT_END = "、，"
+# 述語の打ち消しを探す範囲の終わり（「減少した（原因は分からない）」の括弧の中は別の主張）
+_NEGATION_WINDOW_END = "、，（("
+# 主語だけで読点に続く部分（「空売り残高は、前日より減少した」）は、次の部分の述語まで見る
+_TOPIC_ENDINGS = ("は", "が", "も", "では", "については")
 _QUOTED = re.compile(r"[「『]([^」』]*)[」』]")
 
 
-def _balance_spans(sentence: str, term: str):
-    """文の中の term の出現ごとに、述語を見る範囲を返す。誤った見方として引用された部分は飛ばす。"""
-    quoted_ranges = []
-    for match in _QUOTED.finditer(sentence):
-        after = sentence[match.end():match.end() + 12]
+def _cut(text: str, stops: str, start: int = 0) -> int:
+    """text[start:] で、かぎ括弧の外にある最初の stops の位置（無ければ末尾）。"""
+    depth = 0
+    for i in range(start, len(text)):
+        char = text[i]
+        if char in "「『":
+            depth += 1
+        elif char in "」』":
+            depth -= 1
+        elif char in stops and depth <= 0:
+            return i
+    return len(text)
+
+
+def _negation_window(text: str) -> str:
+    """述語から、その述語を打ち消し得る範囲。「〜した、という見方」のように と で続くときは次の部分も含める。"""
+    end = _cut(text, _NEGATION_WINDOW_END)
+    if end < len(text) and text[end + 1:end + 2] == "と":
+        end = _cut(text, _NEGATION_WINDOW_END, end + 1)
+    return text[:end]
+
+
+def _misread_quotes(claim: str) -> list[tuple[int, int]]:
+    """誤った見方として引用された範囲（「『空売り残高の減少』と誤認しやすい」）。"""
+    ranges = []
+    for match in _QUOTED.finditer(claim):
+        after = claim[match.end():match.end() + 12]
         if after.startswith("と") and any(v in after for v in BALANCE_MISREADING_VERBS):
-            quoted_ranges.append((match.start(), match.end()))
+            ranges.append((match.start(), match.end()))
+    return ranges
+
+
+def _claim_misuse(claim: str, term: str) -> bool:
+    """1つの主張の中で、term を状態・変化として打ち消さずに述べていれば True。"""
+    quoted = _misread_quotes(claim)
     start = 0
-    while (index := sentence.find(term, start)) >= 0:
+    while (index := claim.find(term, start)) >= 0:
         start = index + len(term)
-        if any(a <= index < b for a, b in quoted_ranges):
+        if any(a <= index < b for a, b in quoted):
             continue
-        rest = sentence[index:]
-        cut = _PREDICATE_SPAN_END.search(rest, len(term))
-        yield rest[: cut.start()] if cut else rest
+        seg_start = max(claim.rfind(c, 0, index) for c in _SEGMENT_END + "（(") + 1
+        seg_end = _cut(claim, _SEGMENT_END, index)
+        # 実在する別のデータ名（「先物の売り建玉」「信用取引残高」「空売り残高報告」）は対象外
+        nearby = claim[seg_start:min(index + len(term) + 4, len(claim))]
+        if any(a in nearby for a in BALANCE_ALLOWED_DATA_NAMES):
+            continue
+        span = claim[index:seg_end]
+        if not any(p in span for p in BALANCE_PREDICATES) and span.rstrip().endswith(_TOPIC_ENDINGS):
+            span = claim[index:_cut(claim, _SEGMENT_END, seg_end + 1)]
+        positions = [(span.find(p, len(term)), p) for p in BALANCE_PREDICATES if span.find(p, len(term)) >= 0]
+        if not positions:
+            continue
+        window = _negation_window(claim[index + min(positions)[0]:])
+        if not any(n in window for n in BALANCE_PREDICATE_NEGATIONS):
+            return True
+    return False
 
 
 def _balance_misuse(line: str, sentence: str, term: str) -> bool:
@@ -291,22 +341,16 @@ def _balance_misuse(line: str, sentence: str, term: str) -> bool:
 
     空売りの話かどうかは同じ文で見る。前の文を受ける「残高も」「建玉も」だけは行で見る
     （「空売り比率が低下した。残高も減少した。」を逃さず、「銀行預金残高は増加した」は拾わない）。
+    断定かどうかは「〜したが」「一方」で分けた主張ごとに、述語の直後の打ち消しで見る。
     """
-    if term not in sentence or any(a in sentence for a in BALANCE_ALLOWED_DATA_NAMES):
+    if term not in sentence:
         return False
     about_short_selling = any(s in sentence for s in BALANCE_FLOW_SUBJECTS) or (
         f"{term}も" in sentence and any(s in line for s in BALANCE_FLOW_SUBJECTS)
     )
     if not about_short_selling:
         return False
-    for span in _balance_spans(sentence, term):
-        predicate = next((p for p in BALANCE_PREDICATES if p in span), None)
-        if predicate is None:
-            continue
-        after = span[span.index(predicate):]
-        if not any(n in after for n in BALANCE_PREDICATE_NEGATIONS):
-            return True
-    return False
+    return any(_claim_misuse(claim, term) for claim in _CLAIM_BREAK.split(sentence))
 
 
 def lint_report_markdown(

@@ -114,3 +114,29 @@ def test_lint_allows_hedged_or_confirmed_entity_statements():
     for line in ok:
         issues = lint_report_markdown(line)
         assert not any(i.code == "entity_flow_asserted" for i in issues), line
+
+
+def test_lint_entity_flow_review_cases():
+    """独立レビュー（2026-12-18）で見逃し・誤検知だった文。"""
+    flagged = [
+        "年末なのでHFが売った。年金は保留。",
+        "CTAが先物を売り越している。",
+        "ヘッジファンドは、先物を売った。",
+    ]
+    for text in flagged:
+        assert any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+    allowed = ["年金が買ったとは限らない。", "年金が買ったとは断定できない。"]
+    for text in allowed:
+        assert not any(i.code == "entity_flow_asserted" for i in lint_report_markdown(text)), text
+
+
+def test_missing_month_rule_keeps_screen_and_prompt_working(monkeypatch):
+    """月の観点が欠けても、画面・AI は止めずに「未登録」と出し、自己点検が鳴る。"""
+    from src.macro_context import institutional_observations as mod
+
+    rules = dict(mod.MONTHLY_RULES)
+    rules.pop(10)
+    monkeypatch.setattr(mod, "MONTHLY_RULES", rules)
+    block = mod.build_observation_prompt_block("2026-10-15")
+    assert "未登録" in block
+    assert any("10月" in i.message for i in check_observation_rules(date(2026, 10, 15)))

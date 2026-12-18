@@ -143,12 +143,19 @@ SHORT_COVER_HEDGES = ["候補", "可能性", "推測", "かもしれ", "とは�
 
 # 予定・季節だけを根拠に、特定の主体の売買を断定した文（需給観測は OBSERVATION_ONLY）。
 # 海外投資家・海外勢は JPX 投資部門別の実集計があるので対象外（鮮度は別の lint が見る）。
+# 判定は文（。区切り）ごと。同じ行の別の文にある「保留」等で見逃さない。読点・目的語を挟む文も拾う。
 ENTITY_FLOW_ASSERTION = re.compile(
     r"(ヘッジファンド|HF|CTA|年金|GPIF|投資銀行|ディーラー|プライムブローカー|マルチマネジャー)"
-    r"[^。、]{0,8}(が|は)[^。、]{0,8}"
-    r"(売った|買った|売却した|売り越した|買い越した|買い戻した|手仕舞った|売りを出した|買いを入れた|リバランス売りを出した)"
+    r"[^。]{0,4}(が|は)[^。]{0,14}?"
+    r"(売った|買った|売却した|売却している|売り越した|売り越している|売り越し|買い越した|買い越している|買い越し"
+    r"|買い戻した|買い戻している|手仕舞った|売りを出した|売りを出している|買いを入れた|売っている|買っている"
+    r"|売り込んだ|売り浴びせた|売りに動いた|買いに動いた)"
 )
-ENTITY_FLOW_HEDGES = SHORT_COVER_HEDGES + ["推定", "保留", "仮説", "観点", "証拠"]
+# 主張を弱める語・否定（その文の中にあれば断定ではない）
+ENTITY_FLOW_HEDGES = SHORT_COVER_HEDGES + [
+    "推定", "保留", "仮説", "観点", "証拠", "とは限らない", "断定でき", "断定しない", "か不明", "かは不明",
+    "未確認", "か否か", "かどうか",
+]
 
 # 投資主体別データに【鮮度注意】が付いた日に、それを裏付けとして使った文。
 STALE_FLOW_MARKER = "【鮮度注意】"
@@ -279,10 +286,10 @@ def _lint_lines(markdown: str, input_text: str) -> list[ReportLintIssue]:
                 line=stripped,
             ))
 
-        if (
-            not in_checklist
-            and ENTITY_FLOW_ASSERTION.search(stripped)
-            and not any(h in stripped for h in ENTITY_FLOW_HEDGES)
+        if not in_checklist and any(
+            ENTITY_FLOW_ASSERTION.search(sentence)
+            and not any(h in sentence for h in ENTITY_FLOW_HEDGES)
+            for sentence in stripped.split("。")
         ):
             issues.append(ReportLintIssue(
                 severity="medium",

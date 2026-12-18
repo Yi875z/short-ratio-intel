@@ -642,7 +642,7 @@ def build_user_prompt(
 - `executive_summary` に3行以内の結論、`regime` に「リスクオン」「リスクオフ」「レンジ・様子見」のいずれか1つ。
 - `supply_demand_regime_analysis` の冒頭で【需給レジーム（機械判定）】の判定名と確信度を示し、それと矛盾しないこと。
 - `jpx_short_selling_breakdown_analysis` で、価格規制あり主導か・なし主導か、その他（33業種外）が市場全体を歪めているかを明記。
-  当日近傍に MSCI入替・SQ・先物ロール・指数入替があれば機械的フローとして突合する。
+  当日近傍に MSCI入替・SQ・先物ロール・指数入替があれば機械的フローの候補として突合し、直接の証拠が無ければ保留と書く。
 - 機械判定シグナルとシグナル履歴は、単日ノイズと継続フローを区別するために使い、`persistent_signal_summary`・
   `new_signal_summary`・`faded_signal_summary` に各1〜2文で書く。過剰に断定せず、反証条件を `false_positive_risks` に書く。
 - `institutional_flow_alignment` には、海外投資家の現物/先物のnet方向と空売りの方向性売りが一致するかを週の日付つきで書く。

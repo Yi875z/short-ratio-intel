@@ -146,7 +146,7 @@ MONTHLY_RULES: dict[int, ObservationRule] = {
     10: ObservationRule(
         "m10", "決算・金利への反応と年末に向けた準備",
         "企業決算と金利への反応、ファンドの年末解約の通知期限、損失の上限",
-        "契約ごとの通知日・評価日・支払日は公開情報に無い。一律の現金化を仮定しない",
+        "契約ごとの通知日・評価日・支払日を確認する。確認できなければ保留とし、一律の現金化を仮定しない",
         "決算内容で説明できる動きは、年末準備の説から外す",
         "決算発表日、業種別比率、投資部門別（週次）",
     ),
@@ -165,6 +165,15 @@ MONTHLY_RULES: dict[int, ObservationRule] = {
         "業種別比率・売買代金、SQ・指数の日程、投資部門別（週次）",
     ),
 }
+
+# 月の観点が欠けたときの代わり（画面・AI を止めず、欠けていることをそのまま示す）
+MISSING_MONTH_RULE = ObservationRule(
+    "missing", "観点が未登録",
+    "この月の観点は未登録のため、判定は保留",
+    "未登録",
+    "未登録",
+    "未登録（自己点検が警告する）",
+)
 
 QUARTER_END_RULE = ObservationRule(
     "q_common", "四半期の共通点検",
@@ -319,7 +328,7 @@ def build_observation_set(
         periods = observation_periods_between(*window)
     return ObservationSet(
         month=month,
-        month_rule=MONTHLY_RULES[month],
+        month_rule=MONTHLY_RULES.get(month, MISSING_MONTH_RULE),
         quarter_rule=QUARTER_END_RULE if month in (3, 6, 9, 12) else None,
         event_rules=tuple(EVENT_RULES[k] for k in keys[:max_event_rules]),
         periods=tuple(periods),

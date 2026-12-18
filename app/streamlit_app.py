@@ -150,7 +150,7 @@ def _plain_url(value: str):
     """余分な部品（利用者情報・ポート以外の付け足し）の無いURLだけを返す。読めなければ None。"""
     try:
         url = urlsplit(value)
-        url.port  # 不正なポートはここで例外になる
+        _ = url.port  # 不正なポートはここで例外になる。式だけの行は Streamlit の magic が画面に出すので代入する
     except ValueError:  # 例外文に設定値が入るため、画面へ出さずに不備として扱う
         return None
     return None if url.username or url.password or url.query or url.fragment else url

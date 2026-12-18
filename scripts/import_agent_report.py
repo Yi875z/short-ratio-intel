@@ -84,11 +84,15 @@ def material_problem_for(input_text: str, report_date: str) -> str:
         return "途中で切れている（終わりの印が末尾に無い）"
     if f"材料 {report_date}" not in input_text.split("\n", 1)[0]:
         return "別の日付のものである"
-    # 見出しと終わりの印だけの材料では照合できない。データ節（agent_bundle が必ず入れる）の中身を見る
+    # agent_bundle が必ず書く「## 2. データ（日付 …）」→「## 3. 出力形式」→ 終わりの印 の順にそろっているか
+    data_at = input_text.find(f"{_DATA_HEADING}（{report_date}")
+    format_at = input_text.find(_FORMAT_HEADING, data_at + 1) if data_at >= 0 else -1
+    if data_at < 0 or format_at < 0:
+        return "データ節・出力形式の見出しがそろっていない（または日付が違う）"
     # 見出し行の残り（「（日付 時点・システムが計算済み）」）は中身に数えない
-    data = input_text.partition(_DATA_HEADING)[2].partition("\n")[2].partition(_FORMAT_HEADING)[0]
-    if not data.strip():
-        return "データ節が無いか空の"
+    data = input_text[data_at:format_at].partition("\n")[2]
+    if not data.replace(INPUT_END_MARKER, "").strip():
+        return "データ節が空の"
     return ""
 
 

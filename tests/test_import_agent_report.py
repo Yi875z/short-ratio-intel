@@ -95,6 +95,10 @@ def _end_marker() -> str:
     f"# 空売り比率レポート 材料 2026-12-18\n\n{_end_marker()}\n",
     _material("2026-12-18").replace("40.51%", f"{_end_marker()}") + "（ここで切れた",
     _material("2026-12-18").replace("【東証全体の空売り比率】: 40.51%", ""),
+    # 出力形式の見出しが無い・データ節の日付が違う（再レビュー R5-3）
+    f"# 空売り比率レポート 材料 2026-12-18\n## 2. データ\n{_end_marker()}\n",
+    _material("2026-12-18").replace("## 2. データ（2026-12-18", "## 2. データ（2026-12-17"),
+    _material("2026-12-18").replace("## 3. 出力形式（JSON Schema）", ""),
 ])
 def test_drive_import_without_material_is_not_saved(monkeypatch, material):
     """材料が無いと市場データを照合できないので保存しない（独立再レビュー 2026-12-18 F-2）。"""

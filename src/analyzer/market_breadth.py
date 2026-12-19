@@ -26,6 +26,7 @@ J-Quants API v2（Light 以上）の全銘柄日足と上場銘柄一覧から�
 """
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from typing import Iterable, Optional
 
@@ -235,18 +236,60 @@ def compute_topix_change(bars: Iterable[dict], target_date: str) -> Optional[Ind
     return None
 
 
+# J-Quants の営業日区分。0=非営業日 1=営業日 2=東証半日立会日 3=非営業日（祝日取引あり）
+# https://jpx-jquants.com/ja/spec/mkt-cal/holiday-division
+_VALID_HOLDIV = frozenset({"0", "1", "2", "3"})
+# 東証で立会がある日。半日立会日（2）も現物の終値が付くので営業日に数える。
+# 3 はデリバティブの祝日取引だけで現物の立会は無いので含めない。
+_TRADING_HOLDIV = frozenset({"1", "2"})
+
+
+def trading_days(calendar_rows: Iterable[dict]) -> list[str]:
+    """取引カレンダーから東証の立会日（HolDiv が 1 か 2）を古い順に返す。"""
+    return sorted(
+        row["Date"]
+        for row in calendar_rows
+        if row.get("Date") and str(row.get("HolDiv")) in _TRADING_HOLDIV
+    )
+
+
 def previous_business_day(calendar_rows: Iterable[dict], target_date: str) -> Optional[str]:
-    """取引カレンダーから対象日の前営業日を返す（HolDiv=="1" が営業日）。
+    """取引カレンダーから対象日の前営業日を返す（半日立会日も営業日に数える）。
 
     日付を1日ずつ遡る従来の方法と違い、休場日の定義を公式データに委ねられる。
     """
-    business_days = sorted(
-        row["Date"]
-        for row in calendar_rows
-        if row.get("Date") and str(row.get("HolDiv")) == "1"
-    )
-    previous = [day for day in business_days if day < target_date]
+    previous = [day for day in trading_days(calendar_rows) if day < target_date]
     return previous[-1] if previous else None
+
+
+def calendar_covers(calendar_rows: Iterable[dict], start_date: str, end_date: str) -> bool:
+    """取引カレンダーが start〜end の全暦日を、1日1行ずつ正しい営業日区分で含むかを返す。
+
+    J-Quants の取引カレンダーは休場日も含めて毎日1行を返す（2026-12-18 実測）。
+    途中の日が欠けると previous_business_day が1つ前の営業日を飛ばし、2営業日前との差を
+    「前日比」として計算してしまう（騰落の符号が逆になりうる）。欠けがあれば計算しない。
+    営業日区分（HolDiv）が欠けた・知らない値の行、同じ日付の重複も同じ理由で不可とする。
+    """
+    from datetime import date as _date, timedelta as _timedelta
+
+    dates: set[str] = set()
+    for row in calendar_rows:
+        iso = str(row.get("Date") or "")[:10]
+        if str(row.get("HolDiv")) not in _VALID_HOLDIV or iso in dates:
+            return False
+        dates.add(iso)
+    try:
+        day = _date.fromisoformat(start_date)
+        end = _date.fromisoformat(end_date)
+    except ValueError:
+        return False
+    if day > end:
+        return False
+    while day <= end:
+        if day.isoformat() not in dates:
+            return False
+        day += _timedelta(days=1)
+    return True
 
 
 # ----------------------------------------------------------------------
@@ -286,17 +329,20 @@ def fetch_topix_change(
 
 # ----------------------------------------------------------------------
 def _adjusted_close(row: dict) -> Optional[float]:
-    """調整後終値を返す。無ければ生の終値にフォールバックする。"""
-    value = row.get("AdjC")
-    if value is None:
-        value = row.get("C")
-    return _as_float(value)
+    """調整後終値を返す。無ければ None（比べない）。
+
+    片側だけ生の終値に置き換えると、分割・併合の日に騰落を取り違える
+    （1→2分割で前日 AdjC が欠けると 100→51 を値下がりと数える）。欠けた銘柄は not_compared に入る。
+    """
+    return _as_float(row.get("AdjC"))
 
 
 def _as_float(value) -> Optional[float]:
+    """数値へ変換する。NaN / inf は欠測として None にする（NaN 同士の比較は横ばいに数えられてしまう）。"""
     if value is None:
         return None
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None

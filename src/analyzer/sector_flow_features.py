@@ -37,6 +37,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Iterable, Optional
 
+from loguru import logger
+
 # 業種の母集団に含める市場区分（普通株の主要3市場）。
 # ETF・REIT（0109）と TOKYO PRO MARKET（0105）は業種の値動きを歪めるため除く。
 SECTOR_UNIVERSE_MARKETS = ("0111", "0112", "0113")
@@ -47,6 +49,15 @@ HIGH_CLOSE_LOCATION = 0.75
 
 # 売買代金上位バスケットの既定サイズ。
 DEFAULT_TOP_N = 10
+
+# 時価総額加重の騰落率を出すのに必要な、比べられた銘柄の前日時価総額の割合。
+# 大型株の終値が欠けたまま残りで加重すると、業種の符号が逆になりうる（独立レビュー6）。
+# 2026-12-18 実測では全33業種で 99.2% 以上。
+MIN_CAP_COVERAGE = 0.95
+# 時価総額がどちらの日にも無い銘柄が、業種の売買代金に占める割合の上限。
+# 時価総額が無いと大きさが分からないので売買代金で代わりに見る。件数で見ると、7銘柄の空運業で
+# 小型2銘柄（売買代金0.3%未満）に時価総額が無いだけで止まってしまう（2026-12-17・18 実測）。
+MAX_MISSING_CAP_TURNOVER_SHARE = 0.05
 
 FEATURE_SOURCE = "JQUANTS_V2"
 
@@ -59,6 +70,14 @@ class _Constituent:
     ret: Optional[float] = None                 # AdjC ベースの前日比（比率）
     turnover: Optional[float] = None            # Va（円）
     prev_market_cap: Optional[float] = None     # 前日の時価総額（百万円）
+    # 代表性の確認に使う大きさ。前日の時価総額、無ければ当日の時価総額。
+    size_cap: Optional[float] = None
+    # 時価総額がどちらの日にも無いときの大きさの代わり（日ごとの売買代金）と、売買成立の証拠。
+    today_va: Optional[float] = None
+    prev_va: Optional[float] = None
+    today_traded: bool = False                  # 当日に出来高か終値がある
+    prev_traded: bool = False
+    has_row: bool = False                       # 当日か前日に足がある（売買されている銘柄）
     above_vwap: Optional[bool] = None           # C > Va/Vo
     close_location: Optional[float] = None      # (C-L)/(H-L)
     close_above_open: Optional[bool] = None     # C > O
@@ -159,6 +178,16 @@ def _build_constituent(
     code: str, today_row: Optional[dict], prev_row: Optional[dict]
 ) -> _Constituent:
     member = _Constituent(code=code)
+    # 大きさは当日の足の有無より先に決める。当日の足が丸ごと欠けた大型株を
+    # 代表性の分母から落とすと、残りの銘柄だけで95%を満たしてしまう（独立レビュー7）。
+    member.has_row = bool(today_row or prev_row)
+    prev_cap = _as_float(prev_row.get("MktCap")) if prev_row else None
+    today_cap = _as_float(today_row.get("MktCap")) if today_row else None
+    member.size_cap = prev_cap or today_cap
+    member.today_va = _as_float(today_row.get("Va")) if today_row else None
+    member.prev_va = _as_float(prev_row.get("Va")) if prev_row else None
+    member.today_traded = _traded(today_row)
+    member.prev_traded = _traded(prev_row)
     if not today_row:
         return member
 
@@ -184,14 +213,54 @@ def _build_constituent(
 
     # --- 騰落率は調整後終値どうし（分割・併合をまたぐため） ---
     if prev_row:
-        adj_close = _as_float(today_row.get("AdjC")) or close
-        prev_adj_close = _as_float(prev_row.get("AdjC")) or _as_float(prev_row.get("C"))
+        # 片側だけ生値 C に置き換えると、分割・併合の日に騰落を取り違える
+        # （1→2分割で前日 AdjC が欠けると 100→50 の −50% になる）。両日の AdjC がそろう銘柄だけ数える。
+        adj_close = _as_float(today_row.get("AdjC"))
+        prev_adj_close = _as_float(prev_row.get("AdjC"))
         if adj_close is not None and prev_adj_close:
             member.ret = adj_close / prev_adj_close - 1.0
         # 重みは前日の時価総額（当日の値動きを重みに含めない）
         member.prev_market_cap = _as_float(prev_row.get("MktCap"))
 
     return member
+
+
+def _traded(row: Optional[dict]) -> bool:
+    """その日に売買が成立した証拠（出来高か終値）があるか。"""
+    if not row:
+        return False
+    volume = _as_float(row.get("Vo"))
+    return bool(volume) or _as_float(row.get("C")) is not None
+
+
+def _cap_weight_is_reliable(members: list[_Constituent], compared: list[_Constituent]) -> bool:
+    """時価総額加重の騰落率が業種を代表しているか（比べられた銘柄が時価総額の大半を占めるか）。"""
+    # 分母は、当日・前日のどちらかに足がある全銘柄の大きさ（比べられたかどうかを問わない）
+    base = sum(m.size_cap for m in members if m.size_cap)
+    covered = sum(m.prev_market_cap for m in compared if m.prev_market_cap)
+    if not base or covered / base < MIN_CAP_COVERAGE:
+        return False
+
+    # 時価総額がどちらの日にも無い銘柄は大きさが分からないので、日ごとの売買代金で代わりに見る。
+    # 両日とも売買が成立していない足（2026-12-18 実測: 時価総額も出来高も無い足が毎日数銘柄ある）だけを
+    # 対象から外す。売買が成立したのに売買代金が無ければ大きさが分からないので出さない（独立レビュー8）。
+    unsized = [m for m in members if m.has_row and not m.size_cap and (m.today_traded or m.prev_traded)]
+    if not unsized:
+        return True
+    for va_of, traded_of in (
+        (lambda m: m.today_va, lambda m: m.today_traded),
+        (lambda m: m.prev_va, lambda m: m.prev_traded),
+    ):
+        if any(traded_of(m) and not va_of(m) for m in unsized):
+            return False
+        unsized_turnover = sum(va_of(m) for m in unsized if va_of(m))
+        if not unsized_turnover:
+            continue
+        # 当日と前日の売買代金を同じ分母に混ぜず、日ごとに割合を見る
+        turnover_total = sum(va_of(m) for m in members if va_of(m))
+        if unsized_turnover / turnover_total > MAX_MISSING_CAP_TURNOVER_SHARE:
+            return False
+    return True
 
 
 def _aggregate(
@@ -207,6 +276,11 @@ def _aggregate(
     ret_cap = _weighted_mean(
         [(m.ret, m.prev_market_cap) for m in compared if m.prev_market_cap]
     )
+    if ret_cap is not None and not _cap_weight_is_reliable(members, compared):
+        logger.warning(
+            f"{target_date} {s33_code}: 比べられた銘柄の時価総額が足りないため、時価総額加重の騰落率を出さない"
+        )
+        ret_cap = None
     ret_cap_pct = None if ret_cap is None else round(ret_cap * 100, 4)
     ret_equal_pct = None if ret_equal is None else round(ret_equal * 100, 4)
 

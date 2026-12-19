@@ -324,3 +324,34 @@ def test_report_gaps_are_detected():
     assert issues and "2026-09-24" in issues[0].message and "2026-09-29" in issues[0].message
     assert issues[0].severity == "high"          # 後から生成できるので止めない
     assert not check_report_gaps(market, market)
+
+
+def test_breadth_gap_on_the_same_day_does_not_bridge_a_missing_trading_day():
+    """空売り比率と騰落銘柄数が同じ営業日に欠けても、その前の日と比べて「前日比」にしない（独立レビュー5）。
+
+    株価騰落率は公式カレンダーで1営業日分なので、比率だけ2営業日分になると4象限が食い違う。
+    """
+    from src.storage.db import skips_trading_day
+
+    trading = {"2026-12-16", "2026-12-18"}  # 12/17（木・営業日）が丸ごと欠けた
+    assert skips_trading_day("2026-12-16", "2026-12-18", trading)
+    # 週末・年末年始は営業日を挟まないので、従来どおり隣接とみなす
+    assert not skips_trading_day("2026-12-11", "2026-12-14", {"2026-12-11", "2026-12-14"})
+    assert not skips_trading_day("2026-12-30", "2027-01-04", {"2026-12-30", "2027-01-04"})
+
+
+def test_zero_previous_ratio_is_a_valid_value(monkeypatch):
+    """前日の比率が 0% でも欠測扱いにせず前日比を出す（独立レビュー5）。"""
+    import pandas as pd
+
+    from src.analyzer import ratio_calculator as rc
+
+    today = pd.DataFrame([{"s33_code": "3650", "sector_name": "電気機器", "short_ratio_pct": 40.04}])
+    prev = pd.DataFrame([{"s33_code": "3650", "short_ratio_pct": 0.0}])
+    monkeypatch.setattr(rc, "get_short_ratio_df", lambda date=None: today)
+    monkeypatch.setattr(rc, "get_market_short_ratio_df", lambda date=None: pd.DataFrame())
+    calc = rc.RatioCalculator()
+    monkeypatch.setattr(calc, "_get_previous_day_df", lambda target_date: prev)
+
+    row = calc.get_today_summary("2026-12-18")["sector_data"][0]
+    assert row["dod_change"] == 40.04

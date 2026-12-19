@@ -568,7 +568,7 @@ def _cached_nikkei_ohlc(from_iso: str, to_iso: str):
 
 @st.cache_data(ttl=600, show_spinner=False)
 def _cached_sector_returns(target_date: str):
-    """業種別株価指数の前日騰落率を10分キャッシュで取得する（S33コード→騰落率）。"""
+    """業種の前日騰落率（DB の自前計算値）を10分キャッシュで読む（S33コード→騰落率）。"""
     return returns_by_sector_code(target_date)
 
 
@@ -1788,7 +1788,7 @@ _COLUMN_LABELS = {
     "dod_change": "前日比(pt)",
     "zone_label": "ゾーン",
     "zone_key": "ゾーン区分",
-    "change_pct": "株価騰落率(%)",
+    "change_pct": "業種騰落率・自前計算(%)",
     "quadrant": "象限",
     "zscore": "自己比Z",
     "percentile": "パーセンタイル",
@@ -1923,7 +1923,7 @@ def _render_quadrant_scatter(insight_df: pd.DataFrame) -> None:
     plotted = insight_df.dropna(subset=["change_pct", "dod_change"])
     missing = len(insight_df) - len(plotted)
     if plotted.empty:
-        st.caption("業種別株価の騰落率を取得できなかったため、4象限マップは表示できません。")
+        st.caption("この日の業種騰落率（自前計算）か空売り比率の前日比が無いため、4象限マップは表示できません。")
         return
 
     fig = px.scatter(
@@ -1935,7 +1935,7 @@ def _render_quadrant_scatter(insight_df: pd.DataFrame) -> None:
         hover_name="sector_name",
         hover_data={"quadrant": True, "short_ratio_pct": ":.1f"},
         labels={
-            "change_pct": "業種株価 騰落率(%)",
+            "change_pct": "業種騰落率・自前計算(%)",
             "dod_change": "空売り比率 前日比(pt)",
             "zone_label": "ゾーン",
             "short_ratio_pct": "空売り比率(%)",
@@ -1951,9 +1951,10 @@ def _render_quadrant_scatter(insight_df: pd.DataFrame) -> None:
         "右上=比率上昇×株価上昇（売り吸収・踏み上げの可能性）／"
         "左上=比率上昇×株価下落（方向性売り優勢の可能性）／"
         "右下=比率低下×株価上昇（ショートカバー主導の可能性）／"
-        "左下=比率低下×株価下落（売り圧力後退でも買い不在の可能性）。"
+        "左下=比率低下×株価下落（買い不在の可能性）。"
         "いずれも可能性であり断定ではありません。"
-        + (f" 株価を取得できず除外: {missing}業種。" if missing else "")
+        "横軸は J-Quants の全銘柄日足から計算した業種騰落率（前日時価総額加重・自前計算）で、東証の業種別指数そのものではありません。"
+        + (f" 騰落率か前日比が無く除外: {missing}業種。" if missing else "")
     )
 
 

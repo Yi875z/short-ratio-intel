@@ -60,6 +60,8 @@ def _balance_issues(text: str) -> list:
     # 再レビュー R9-3: 並べた対象には打ち消しが両方に掛かる
     "空売り残高の増減もその理由も確認できない。",
     "空売り残高の増減とその内訳は判定不可。",
+    # 再レビュー R10-2: 「誤りではないか」は解釈に疑いを示す注意書き
+    "空売り残高が増加したという解釈は誤りではないか。",
 ])
 def test_cautionary_sentences_pass(text):
     assert _balance_issues(text) == []
@@ -108,6 +110,8 @@ def test_cautionary_sentences_pass(text):
     "空売り残高が増加したと言い切れる。",
     "空売り残高が増加しているとは言い切れます。",
     "空売り残高が増加したという判断に誤りはない。",
+    # 再レビュー R10-1: 「としてもその」は並列でない。理由の「不明」は増加の断定を打ち消さない
+    "空売り残高が増加したのは間違いないとしてもその理由は不明。",
     "空売り残高が減少したので原因は不明。",
 ])
 def test_flow_described_as_balance_is_flagged(text):

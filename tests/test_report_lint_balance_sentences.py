@@ -62,6 +62,8 @@ def _balance_issues(text: str) -> list:
     "空売り残高の増減とその内訳は判定不可。",
     # 再レビュー R10-2: 「誤りではないか」は解釈に疑いを示す注意書き
     "空売り残高が増加したという解釈は誤りではないか。",
+    "空売り残高が増加したという解釈は誤りではないでしょうか。",
+    "空売り残高が増加したという解釈は誤りではないかと考える。",
 ])
 def test_cautionary_sentences_pass(text):
     assert _balance_issues(text) == []
@@ -112,6 +114,8 @@ def test_cautionary_sentences_pass(text):
     "空売り残高が増加したという判断に誤りはない。",
     # 再レビュー R10-1: 「としてもその」は並列でない。理由の「不明」は増加の断定を打ち消さない
     "空売り残高が増加したのは間違いないとしてもその理由は不明。",
+    # 再レビュー R11-1: 「ではないから」は解釈を認める理由の説明
+    "空売り残高が増加したのは間違いないという判断は誤りではないからだ。",
     "空売り残高が減少したので原因は不明。",
 ])
 def test_flow_described_as_balance_is_flagged(text):
@@ -141,6 +145,8 @@ def test_flow_described_as_balance_is_flagged(text):
     "空売り残高が増加したという解釈は誤っていない。",
     "空売り残高が減少したとの見方は誤りではない。",
     "空売り残高が増加したと読むのは誤りではない。",
+    "空売り残高が増加したという解釈は誤っていないからだ。",  # R11-1
+    "空売り残高が増加したという解釈は誤りではないかもしれない。",
 ])
 def test_ambiguous_negations_are_warned_as_medium(text):
     issues = _balance_issues(text)

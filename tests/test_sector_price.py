@@ -153,7 +153,7 @@ def test_quadrants_cover_all_four_combinations():
 
 
 def test_quadrant_does_not_assert_short_covering():
-    """比率の低下は新規の空売りが減っただけ。「主導」「踏み上げ」と断定しない（2026-09-30）。"""
+    """比率の低下は売買代金に占める空売りの割合が下がっただけ。「主導」「踏み上げ」と断定しない（2026-09-30）。"""
     for dod, pct in [(2.5, 1.2), (-2.5, 1.2)]:
         label = format_quadrant(dod, pct)
         assert "主導" not in label and "踏み上げ" not in label
@@ -187,6 +187,14 @@ def test_prompt_builder_swallows_fetch_errors(monkeypatch):
     monkeypatch.setattr(sector_price, "returns_by_sector_code", boom)
 
     assert prompt_builder._safe_sector_returns("2026-08-10") == {}
+
+
+def test_quadrant_does_not_infer_amounts_from_the_ratio():
+    """比率は割合なので、比率の上下だけで空売りの増加・後退を事実として書かない（独立再レビュー 2026-12-18 F-3）。"""
+    assert "空売りの増加を買いがこなした" not in format_quadrant(2.5, 1.2)
+    assert "実額で要確認" in format_quadrant(2.5, 1.2)
+    assert "売り圧力後退でも" not in format_quadrant(-2.5, -1.2)
+    assert "実額で要確認" in format_quadrant(-2.5, -1.2)
 
 
 def test_出力スキーマは象限の無い業種の選択肢を持つ():

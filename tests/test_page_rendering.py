@@ -49,7 +49,10 @@ def calls(monkeypatch):
     }
     for name, stub in stubs.items():
         monkeypatch.setattr(app_module, name, stub)
-    return seen
+    # AIレポート画面の集計は閲覧時に使い回すので、前のテストの集計を持ち越さない
+    app_module._cached_report_inputs.clear()
+    yield seen
+    app_module._cached_report_inputs.clear()
 
 
 def _run(page):
@@ -362,7 +365,8 @@ def test_report_uses_data_read_after_taking_the_lock(calls, monkeypatch, latest)
     history = lambda _: pd.DataFrame()  # noqa: E731
     history.clear = lambda: None
     monkeypatch.setattr(app_module, "_cached_sector_history", history)
-    _stub_changing_summary(monkeypatch, [{"v": "開いた時"}, {"v": "押した時"}, latest])
+    # 開いた時の集計は押した後の再描画でも使い回され、ロックを取った後の読み直しだけが新しく読む
+    _stub_changing_summary(monkeypatch, [{"v": "開いた時"}, latest])
     app = _run("AIレポート")
     next(b for b in app.button if b.label == "Gemini AIレポートを生成").click().run()
     assert used == ([("読み直し", True)] if latest else [])

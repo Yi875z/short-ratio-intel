@@ -101,19 +101,53 @@ CHECKLIST_SECTION_MARKERS = [
 # 空売り比率は日次フロー。残高・建玉の語彙で書くと「売りが溜まっている」と誤読させる。
 # （例:「価格規制ありの残高が高水準で残っており」）
 BALANCE_TERMS = ["残高", "建玉"]
-# 否定・注意書きの文脈なら許す（冒頭注記「空売り残高・建玉ではありません」等）。
-BALANCE_NEGATION_MARKERS = [
-    "ではありません", "ではない", "と表現しない", "とは表現しない",
-    "誤解", "混同", "と読まない", "とは異なる",
+# 2026-12-18 に判定の考え方を変えた（独立レビュー R-1〜R5-8 を5回重ねた結果）。日本語の係り受けを
+# 文字のパターンで完全には決められないので、確かさで3段階に分ける。
+#   - 述語の直後で打ち消している（「建玉の解消を意味しない」）→ 警告しない
+#   - 同じ主張のどこかに否定・保留の語がある（どこに掛かるか決められない）→ medium
+#   - 打ち消しの語がどこにも無い → high
+# こうすると「紛らわしい文を黙って通す」ことも「正しい注意書きを high にする」ことも起きにくい。
+BALANCE_PREDICATES = [
+    "減少", "増加", "増減", "変化", "解消", "積み上", "積み増", "膨ら", "溜ま", "残って", "残存",
+    "水準", "減った", "増えた", "減って", "増えて", "縮小", "拡大", "買い戻され", "完了", "一巡",
+    "高止まり", "低下", "上昇", "横ばい", "残り",
 ]
+# 述語の直後でその述語を打ち消す言い方（「建玉の解消は識別できない」「残高の増減を断定できない」）。
+# 「断定した」「かは明らかだ」は打ち消しではないので、「断定し」「かは」だけでは数えない。
+BALANCE_PREDICATE_NEGATIONS = [
+    "できない", "できません", "できず", "不能", "分からない", "わからない", "読み取れない",
+    "ではない", "ではありません", "とは言えない", "とは限らない", "未確認", "要確認", "確認が必要",
+    "と読まない", "と表現しない", "断定しない", "断定していない", "断定せず", "意味しない", "意味しません",
+    "示さない", "示しません", "判断しない", "不明",
+    # 判断を保留・不可とする言い方（慎重に書いたレポートを「要修正」にしない。再レビュー R6-1）
+    "保留", "判定不可", "判断不可", "未検証", "言い切れない", "言い切れず", "言い切れません", "のは誤り", "のは誤っ",
+    # 確認を求める注意書き（「確認した」「確認された」は断定なので入れない。再レビュー R7-4）
+    "確認する必要", "確認が必要", "確認してください", "確認中", "確認を要",
+    # 誤った見方として述べている（引用符の有無を問わない。「建玉が減ったと誤認しやすい」）
+    "誤認", "誤解", "読み違", "短絡", "混同", "がち",
+    # 「〜という解釈は誤りだ」も注意書き（「誤りはない」は強い断定のまま。再レビュー R8-3）
+    "という解釈は誤", "という見方は誤", "という判断は誤", "という読みは誤",
+    "との解釈は誤", "との見方は誤", "との判断は誤",
+]
+# 同じ主張にあれば「どこに掛かるか決められない」として medium に下げる語（打ち消しに加えて）
+# 単独の「確認」は入れない（「減少したことを確認した」は断定。再レビュー R6-2）
+BALANCE_HEDGES = BALANCE_PREDICATE_NEGATIONS + [
+    "ない", "ません", "ではなく", "か否か", "かどうか", "可能性", "確認待ち",
+]
+# 「ない」を含んでも強い断定の言い方。これがあれば保留の語があっても high
+BALANCE_STRONG_ASSERTIONS = [
+    "に違いない", "余地はない", "余地がない", "疑いない", "間違いない", "ほかならない", "誤りはない", "誤りがない",
+]
+# 述語を探すのをやめる別の主語（「空売り残高ではなく空売り比率が上昇した」の「上昇」は比率の述語）。
+# 主語の助詞が付いたときだけ（「比率とともに上昇」「株価下落に伴い増加」は残高の述語。再レビュー R6-3）
+BALANCE_OTHER_SUBJECT = re.compile(r"(?:比率|代金|株価|シェア|指数|金利|為替|売買)(?:は|が|も)")
+# 「…」を誤った見方として引用している（「『空売り残高の減少』と誤認しやすい」）
+BALANCE_MISREADING_VERBS = ["誤認", "誤解", "読み違", "短絡", "混同", "と読まない", "がち"]
 # 空売りフローを「残高」と言い換えたときだけ検出する。信用残・貸借・空売り残高報告・
-# オプションの建玉残高は実在するポジション側のデータ名で、むしろ見に行くべきもの
+# オプションの建玉残高・預金残高は実在する別のデータ名で、むしろ見に行くべきもの
 # （独立レビュー 2026-09-30 #5: 「信用取引残高」「Strike別建玉残高」を high で誤検知していた）。
-BALANCE_FLOW_SUBJECTS = ["空売り", "価格規制", "ショート", "売り方"]
-BALANCE_ALLOWED_DATA_NAMES = ["信用", "貸借", "残高報告", "0.5%", "Strike", "オプション", "先物"]
-# 「空売り残高が未確認」「残高データによる確認」のように、別データとして確認を求める文脈は正しい使い方
-# （ChatGPT 生成の検証 2026-10-01 で誤検知した）。
-BALANCE_ALLOWED_CONTEXT = ["未確認", "確認", "残高データ", "データ"]
+BALANCE_FLOW_SUBJECTS = ["空売り", "価格規制", "ショート", "売り方", "売り建"]
+BALANCE_ALLOWED_DATA_NAMES = ["信用", "貸借", "残高報告", "0.5%", "Strike", "オプション", "先物", "預金"]
 
 # 誇張。機械判定が NEUTRAL・確信度 low の日に「ベアからブルへ完全に反転」「流動性津波」と書いていた。
 HYPERBOLE_TERMS = ["完全に", "壊滅", "歴史的", "津波", "確実に", "間違いなく", "必至"]
@@ -133,7 +167,7 @@ TECHNICAL_TERMS = ["移動平均", "25日線", "75日線", "RSI", "MACD", "ボ�
 REGIME_PATTERN = re.compile(r"判定:\s*([A-Z_\-]+)（([^）]+)）")
 THIN_MARKET_CONTRADICTIONS = ["売り圧力が強", "売り圧力の強", "売り圧力が高ま", "売り圧力が増"]
 
-# 買い戻し（ショートカバー）の断定。空売り比率の低下は新規の空売りが減ったことで、
+# 買い戻し（ショートカバー）の断定。空売り比率の低下は売買代金に占める空売りの割合が下がったことで、
 # 買い戻しの証拠ではない（ナレッジ29 §2）。新形式の最初のレポート（2026-10-01 検証）でも
 # 「空売りの新規手控えと買い戻しが強まった」「ショートカバーが入った」が残っていた。
 SHORT_COVER_ASSERTION = re.compile(
@@ -240,6 +274,138 @@ FLOW_SUBJECT_TERMS = ["投資主体", "海外投資家", "主体別"]
 EVIDENCE_TERMS = ["裏付け", "整合的", "一致している", "確認できる"]
 
 
+_SENTENCE_END = re.compile(r"(?<=[。！？])")
+# 文を別々の主張に分ける区切り（「〜したが」「一方」など）。後ろの主張の否定語で前の断定を許さない。
+# 「違いが」「偏りが」のような名詞＋主格の「が」では切らない（再レビュー R5-5）
+_CLAIM_BREAK = re.compile(
+    r"(?<=[たるだ])が|(?<=ない)が|(?<=[高低強弱多良悪]い)が|(?<=大きい)が|(?<=小さい)が|一方|しかし|ただし|ものの"
+    # 理由の接続（「増加したので原因は不明」の「不明」は原因に掛かる。再レビュー R6-4）
+    # 「減少したのではない」の「ので」では切らない（再レビュー R7-2）
+    r"|(?<=[たるいだ])(?:ので(?!は)|ため)"
+)
+# 述語の打ち消しを探す範囲の終わり（「減少した（原因は分からない）」の括弧の中は別の主張）
+_NEGATION_WINDOW_END = "、，（("
+_QUOTED = re.compile(r"[「『]([^」』]*)[」』]")
+
+
+def _cut(text: str, stops: str, start: int = 0) -> int:
+    """text[start:] で、かぎ括弧の外にある最初の stops の位置（無ければ末尾）。"""
+    depth = 0
+    for i in range(start, len(text)):
+        char = text[i]
+        if char in "「『":
+            depth += 1
+        elif char in "」』":
+            depth -= 1
+        elif char in stops and depth <= 0:
+            return i
+    return len(text)
+
+
+# 述語が「し」で終わって次の内容に移るところ（「上昇し売りの主体の判断は保留」の「保留」は売りの主体に掛かる）
+_PREDICATE_HANDOFF = re.compile(r"し(?=[\u4e00-\u9fff\u30a0-\u30ff])")
+
+
+# 打ち消しの対象が述語から別の事柄に移るところ（「増加した原因は確認中」の「確認中」は原因に掛かる。再レビュー R8-2）
+_TOPIC_SWITCH = re.compile(r"(?:原因|理由|背景|要因|主因|内訳|主体|詳細|経緯|規模|程度|持続性)(?:は|が|も|を)")
+# 打ち消しの形をした推量（「減少したのではないか」は減少の可能性を述べている。再レビュー R8-1）。
+# 「ではないから」は理由の説明なので打ち消しのまま（再レビュー R9-2）。
+# 「誤っていない」「誤りではない」は解釈を認めているので、「という解釈は誤」の注意書きに数えない（R9-1）
+_RHETORICAL_NEGATION = re.compile(
+    r"(?:ではない|ではありません|じゃない)(?:か(?!ら)|でしょうか|だろうか)"
+    # 「誤りではないか」は解釈に疑いを示す注意書きなので、認める形に数えない（再レビュー R10-2）
+    # 疑問で終わる形だけ（「ではないからだ」「ではないかもしれない」は認める側。再レビュー R11-1）
+    r"|(?:誤って(?:い|は)?(?:ない|ません)|誤りで(?:は)?(?:ない|ありません))"
+    r"(?!(?:か|でしょうか|だろうか)(?:$|[。、，？?）)]|と))"
+)
+# 「増減もその理由も確認できない」のように並べた対象は、打ち消しが両方に掛かる（再レビュー R9-3）
+# 並べた名詞が直前にあるときだけ（「間違いないとしてもその理由は不明」の「もその」は並列でない。R10-1）
+_PARALLEL_BEFORE_SWITCH = re.compile(
+    r"(?:増減|変化|減少|増加|動き|水準|推移|規模|方向)(?:も|と|や|および|及び)(?:その)?$"
+)
+
+
+def _negation_window(text: str) -> str:
+    """述語から、その述語を直接打ち消し得る範囲（次の読点・括弧、述語が次の内容に移るところ、
+    打ち消しの対象が別の事柄に移るところまで）。推量の「ではないか」は打ち消しとして数えない。"""
+    end = _cut(text, _NEGATION_WINDOW_END)
+    handoff = _PREDICATE_HANDOFF.search(text, 0, end)
+    if handoff:
+        end = handoff.start() + 1
+    for switch in _TOPIC_SWITCH.finditer(text, 0, end):
+        if not _PARALLEL_BEFORE_SWITCH.search(text, 0, switch.start()):
+            end = switch.start()
+            break
+    return _RHETORICAL_NEGATION.sub("〓", text[:end])
+
+
+def _misread_quotes(claim: str) -> list[tuple[int, int]]:
+    """誤った見方として引用された範囲（「『空売り残高の減少』と誤認しやすい」）。"""
+    ranges = []
+    for match in _QUOTED.finditer(claim):
+        after = claim[match.end():match.end() + 12]
+        if after.startswith("と") and any(v in after for v in BALANCE_MISREADING_VERBS):
+            ranges.append((match.start(), match.end()))
+    return ranges
+
+
+def _is_real_data(claim: str, index: int, term: str) -> bool:
+    """term が実在する別のデータ（先物の売り建玉・信用取引残高・空売り残高報告）を指しているか。
+
+    データ名が term より前にあり、その間に空売りフローの主語が挟まらないときだけ実在データとみなす
+    （「先物とは無関係に空売り残高が減少した」は空売りの話。再レビュー R5-6）。
+    """
+    if claim.startswith("報告", index + len(term)):
+        return True
+    before = claim[:index]
+    for name in BALANCE_ALLOWED_DATA_NAMES:
+        at = before.rfind(name)
+        if at >= 0 and not any(s in before[at + len(name):] for s in ("空売り", "価格規制", "ショート")):
+            return True
+    return False
+
+
+def _claim_severity(claim: str, term: str) -> str:
+    """1つの主張の中で term を状態・変化として述べていれば、その確かさ（high / medium）。無ければ空。"""
+    quoted = _misread_quotes(claim)
+    severity = ""
+    start = 0
+    while (index := claim.find(term, start)) >= 0:
+        start = index + len(term)
+        if any(a <= index < b for a, b in quoted) or _is_real_data(claim, index, term):
+            continue
+        rest = claim[index + len(term):]
+        other = BALANCE_OTHER_SUBJECT.search(rest)
+        stop = other.start() if other else len(rest)
+        positions = [rest.find(p) for p in BALANCE_PREDICATES if 0 <= rest.find(p) < stop]
+        if not positions:
+            continue
+        if any(n in _negation_window(rest[min(positions):]) for n in BALANCE_PREDICATE_NEGATIONS):
+            continue
+        if any(h in claim for h in BALANCE_HEDGES) and not any(a in claim for a in BALANCE_STRONG_ASSERTIONS):
+            severity = severity or "medium"
+        else:
+            return "high"
+    return severity
+
+
+def _balance_severity(line: str, sentence: str, term: str) -> str:
+    """日次フローを残高・建玉の状態や変化として述べた文なら high / medium、そうでなければ空。
+
+    空売りの話かどうかは同じ文で見る。前の文を受ける「残高も」「建玉も」だけは行で見る
+    （「空売り比率が低下した。残高も減少した。」を逃さず、「銀行預金残高は増加した」は拾わない）。
+    """
+    if term not in sentence:
+        return ""
+    about_short_selling = any(s in sentence for s in BALANCE_FLOW_SUBJECTS) or (
+        f"{term}も" in sentence and any(s in line for s in BALANCE_FLOW_SUBJECTS)
+    )
+    if not about_short_selling:
+        return ""
+    found = [_claim_severity(claim, term) for claim in _CLAIM_BREAK.split(sentence)]
+    return "high" if "high" in found else ("medium" if "medium" in found else "")
+
+
 def lint_report_markdown(
     markdown: str,
     input_text: str = "",
@@ -325,16 +491,13 @@ def _lint_lines(markdown: str, input_text: str) -> list[ReportLintIssue]:
         in_checklist = any(marker in current_section for marker in CHECKLIST_SECTION_MARKERS)
 
         for term in BALANCE_TERMS:
-            if (
-                term in stripped
-                and not in_checklist
-                and any(s in stripped for s in BALANCE_FLOW_SUBJECTS)
-                and not any(a in stripped for a in BALANCE_ALLOWED_DATA_NAMES)
-                and not any(c in stripped for c in BALANCE_ALLOWED_CONTEXT)
-                and not any(m in stripped for m in BALANCE_NEGATION_MARKERS)
-            ):
+            found = [] if in_checklist else [
+                _balance_severity(stripped, sentence, term) for sentence in _SENTENCE_END.split(stripped)
+            ]
+            severity = "high" if "high" in found else ("medium" if "medium" in found else "")
+            if severity:
                 issues.append(ReportLintIssue(
-                    severity="high",
+                    severity=severity,
                     code="flow_as_balance",
                     message=f"日次フローを残高・建玉の語彙で記述: {term}",
                     line=stripped,

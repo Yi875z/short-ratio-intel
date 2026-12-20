@@ -51,6 +51,8 @@ GitHub Actions（平日19:00 JST）           Streamlit Community Cloud（常時
 - うまくいかなかった日:
   - dots が書いていない → ChatGPT の dots に「<日付> の作業を今やって」と頼み、Actions で `dots レポート取り込み` を手動実行。
   - 検証で不合格（Actions が赤）→ ログの「不合格の理由」を見る。dots の出力を直して再実行するか、Streamlit の生成ボタンを使う。
+  - 「材料が無いか空のため保存しない」（Actions が赤）→ `inputs/<日付>_input.md` が無い・空。
+    市場データを照合できないので載せない（2026-12-18〜）。`publish_agent_bundle --date <日付>` で材料を置き直してから再実行する。
   - Google の許可が切れた（401 等）→ 手元で `python -m scripts.google_oauth_setup` をやり直し、Secrets を再登録（スクリプトの説明参照）。
 - 過去日の作り直し: `python -m scripts.publish_agent_bundle --date <日付>` で材料を置き、dots に頼み、
   `python -m scripts.import_agent_report --from-drive --date <日付>` で取り込む。

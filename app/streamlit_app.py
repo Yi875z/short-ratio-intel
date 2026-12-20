@@ -317,9 +317,15 @@ def _exclusive_job(changes_quality: bool = True):
             quality_input_changes["count"] += 1
         yield
     finally:
-        if changes_quality:
-            quality_input_changes["count"] += 1
-        save_job_lock.release()
+        try:
+            if changes_quality:
+                quality_input_changes["count"] += 1
+                # 世代が変わっても、内側の90日履歴（10分）が古いままだとAIレポート画面の集計に残る
+                # （独立再レビュー 2026-12-18 F-4）。取得・判定・生成のあとは読み直させる
+                _cached_sector_history.clear()
+        finally:
+            # キャッシュを捨てるのに失敗しても、ロックは必ず外す（独立再レビュー R-4）
+            save_job_lock.release()
 
 
 def _keep_inputs() -> None:
@@ -414,14 +420,45 @@ def _load_report_inputs(
 
     fresh=True は保存する直前用。長期履歴も読み直し、失敗したら例外にする
     （短い履歴で代用すると、判定できない異常値が黙って抜けたレポートを保存してしまう）。
+    閲覧時は、14営業日ぶんを1日ずつ集計し直すと1回約10秒かかる（2026-12-18 実測・DB約83往復）ので
+    結果を5分だけ使い回す。この画面で取得・生成するとキーの世代が変わり、使い回しは止まる。
     """
     if fresh:
         _cached_sector_history.clear()
         _cached_sector_history(selected_date)
+        return _compute_report_inputs(selected_date)
+    try:
+        return _cached_report_inputs(selected_date, quality_input_changes["count"])
+    except _NotCacheable:
+        # データが無い日や長期履歴の取得失敗は使い回さず、従来どおりその場で読む
+        return _compute_report_inputs(selected_date)
+
+
+class _NotCacheable(Exception):
+    """閲覧用キャッシュに残さない結果（データなし・長期履歴の取得失敗）。"""
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_report_inputs(selected_date: str, data_revision: int):
+    """閲覧用。data_revision はこのアプリでの取得・生成の世代で、キーに入れて古い集計を使わない。"""
+    inputs = _compute_report_inputs(selected_date, strict=True)
+    if inputs is None:
+        raise _NotCacheable
+    return inputs
+
+
+def _compute_report_inputs(
+    selected_date: str, strict: bool = False
+) -> tuple[dict, pd.DataFrame, list] | None:
     today_summary = _load_judgement_summary(selected_date)
     if today_summary is None:
         return None
     weekly_df = RatioCalculator().get_weekly_trend(selected_date, days=14)
+    if strict:
+        try:
+            _cached_sector_history(selected_date)
+        except Exception as error:
+            raise _NotCacheable from error
     return today_summary, weekly_df, _detect_anomalies(today_summary, selected_date, weekly_df)
 
 
@@ -2560,6 +2597,10 @@ def _render_report_quality_panel(stored_report, today_summary: dict) -> None:
         cols[1].metric("スコア", f"{quality.score_pct:.1f}%")
         cols[2].metric("重大", quality.high_count)
         cols[3].metric("要確認", len(quality.failed_items))
+        st.caption(
+            "市場データ（指数・為替・金利など）が生成時の入力にあったかは、入力を保存していないため"
+            "この画面では照合していません（今の値で代用すると生成時と食い違うため）。"
+        )
 
         if failed_rows:
             st.dataframe(_ja_frame(pd.DataFrame(failed_rows)), hide_index=True, use_container_width=True)

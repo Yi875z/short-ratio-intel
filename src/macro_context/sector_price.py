@@ -90,15 +90,17 @@ def format_quadrant(short_ratio_dod: Optional[float], change_pct: Optional[float
     ⚠️ いずれも候補であり断定ではない。単日の組み合わせで方向を決めつけない。
     空売り比率の低下は「売買代金に占める空売りの割合が下がった」ことで、買い戻しの証拠ではない
     （ナレッジ29 §2）。「踏み上げ」「ショートカバー主導」とは書かず「候補」に留める（2026-09-30）。
+    比率は割合なので、比率の上下だけで空売りの「増加」「後退」とも書かない。分母（市場売買代金）が
+    縮めば空売り代金が減っても比率は上がる（独立再レビュー 2026-12-18 F-3）。
     """
     if short_ratio_dod is None or change_pct is None:
         return ""
     if short_ratio_dod > 0 and change_pct > 0:
-        return "比率上昇×株価上昇=売り吸収の可能性（空売り比率が上がっても株価は上昇）"
+        return "比率上昇×株価上昇=売り吸収の可能性（空売り比率が上がっても株価は上昇。空売り代金の増減は実額で要確認）"
     if short_ratio_dod > 0 and change_pct < 0:
         return "比率上昇×株価下落=方向性売り優勢の可能性"
     if short_ratio_dod < 0 and change_pct > 0:
         return "比率低下×株価上昇=ショートカバー候補（ポジション側データで要確認）"
     if short_ratio_dod < 0 and change_pct < 0:
-        return "比率低下×株価下落=買い不在の可能性（空売り比率が下がっても株価は下落）"
+        return "比率低下×株価下落=買い不在の可能性（空売り比率が下がっても株価は下落。売り圧力の後退は空売り代金の実額で要確認）"
     return ""

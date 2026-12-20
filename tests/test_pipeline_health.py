@@ -14,6 +14,7 @@ from src.macro_context.pipeline_health import (
     check_breakdown_gaps,
     check_calendar_coverage,
     check_data_freshness,
+    check_sector_returns,
     check_validation_staleness,
     format_health_block,
     has_blocking_issues,
@@ -233,3 +234,33 @@ def test_件数が多いときは打ち切って残数を示す():
 
     assert "自己点検: 12件" in block
     assert "ほか9件" in block
+
+
+# ------------------------------------------------------------------
+# 業種騰落率（2026-12-18: 取得元が2ヶ月以上404のまま自己点検に出なかった）
+# ------------------------------------------------------------------
+def test_sector_returns_missing_is_high_but_not_blocking():
+    issues = check_sector_returns("2026-12-18", 0)
+
+    assert len(issues) == 1
+    assert issues[0].severity == "high"
+    assert issues[0].area == "業種騰落率"
+    assert "可能性" in issues[0].message  # 欠落を断定しない
+    assert not issues[0].blocking
+
+
+def test_sector_returns_partial_is_medium():
+    issues = check_sector_returns("2026-12-18", 30)
+
+    assert len(issues) == 1
+    assert issues[0].severity == "medium"
+    assert "30/33" in issues[0].message
+
+
+def test_sector_returns_complete_is_silent():
+    assert check_sector_returns("2026-12-18", 33) == []
+
+
+def test_sector_returns_without_short_ratio_date_is_silent():
+    """空売り比率そのものが無い日は別の点検（鮮度）が鳴らす。"""
+    assert check_sector_returns(None, 0) == []

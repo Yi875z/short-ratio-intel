@@ -217,7 +217,8 @@ def format_sector_prompt_line(row: dict) -> str:
     Zスコア・パーセンタイル・連続日数は画面では出していたのにAIへ渡していなかった。
     """
     dod = row.get("dod_change")
-    dod_str = f"{dod:+.1f}pt" if dod is not None else "N/A"
+    # 小数第2位まで出す。第1位に丸めると +0.04pt が「+0.0pt」になり、4象限の判定（丸める前の値）と食い違う
+    dod_str = f"{dod:+.2f}pt" if dod is not None else "N/A"
     change_pct = row.get("change_pct")
     price_str = f"株価{change_pct:+.2f}%" if change_pct is not None else "株価N/A"
     quadrant = row.get("quadrant") or ""

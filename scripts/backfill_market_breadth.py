@@ -77,11 +77,12 @@ def _resolve_range(args: argparse.Namespace) -> tuple[str, str]:
 def _business_days(client: JQuantsApiClient, from_date: str, to_date: str) -> list[str]:
     """公式の取引カレンダーから営業日を古い順に返す。"""
     rows = client.get_trading_calendar(from_date, to_date)
-    return sorted(
-        row["Date"]
-        for row in rows
-        if row.get("Date") and str(row.get("HolDiv")) == "1"
-    )
+    # 欠けた日があると前営業日を飛ばして2営業日前と比べてしまうため、計算しない
+    from src.analyzer.market_breadth import calendar_covers, trading_days
+
+    if not calendar_covers(rows, from_date, to_date):
+        raise RuntimeError(f"取引カレンダーに欠けがあります（{from_date}〜{to_date}）。前営業日を保証できません")
+    return trading_days(rows)
 
 
 def run(args: argparse.Namespace) -> int:

@@ -180,6 +180,170 @@ def test_終値が始値を上回った比率を別に持つ():
 # ------------------------------------------------------------------
 # 欠損の扱い
 # ------------------------------------------------------------------
+@pytest.mark.parametrize("missing", ["prev", "today"])
+def test_調整後終値が片側だけ欠けた銘柄は騰落の分母から外す(missing):
+    """片側だけ生値 C に置き換えると、1→2分割の日に −50% と誤認する（独立レビュー4）。"""
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    prev_split = _bar("1000", 100.0, adj_close=50.0)
+    today_split = _bar("1000", 50.0, adj_close=50.0)
+    if missing == "prev":
+        prev_split["AdjC"] = None
+    else:
+        today_split["AdjC"] = None
+    today = [today_split, _bar("2000", 110.0)]
+    prev = [prev_split, _bar("2000", 100.0)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.compared == 1
+    assert features.ret_equal_weighted == pytest.approx(10.0)
+
+
+def test_大型株の騰落が欠けたら時価総額加重の騰落率を出さない():
+    """残りの小型株だけで加重すると業種の符号が逆になる（独立レビュー6）。"""
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    big_today = _bar("1000", 99.0, market_cap=9900.0)
+    big_today["AdjC"] = None
+    today = [big_today, _bar("2000", 110.0, market_cap=110.0)]
+    prev = [_bar("1000", 100.0, market_cap=9900.0), _bar("2000", 100.0, market_cap=100.0)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.compared == 1
+    assert features.ret_cap_weighted is None
+
+
+def test_全銘柄そろえば大型株の重みで符号が決まる():
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    today = [_bar("1000", 99.0, market_cap=9801.0), _bar("2000", 110.0, market_cap=110.0)]
+    prev = [_bar("1000", 100.0, market_cap=9900.0), _bar("2000", 100.0, market_cap=100.0)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.ret_cap_weighted == pytest.approx(-0.89, abs=0.01)
+
+
+def test_売買代金の大きい銘柄に時価総額が無ければ時価総額加重の騰落率を出さない():
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    today = [_bar("1000", 99.0, turnover=9900.0), _bar("2000", 110.0, turnover=100.0)]
+    prev = [_bar("1000", 100.0, market_cap=None), _bar("2000", 100.0, market_cap=100.0)]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.compared == 2
+    assert features.ret_cap_weighted is None
+
+
+def test_小型株に時価総額が無いだけなら時価総額加重の騰落率を出す():
+    """7銘柄の空運業で小型2銘柄に時価総額が無いだけで止めない（2026-12-18 実測）。"""
+    master = _master(*[(str(1000 + i), "3650", "0111") for i in range(7)])
+    today = [
+        _bar(str(1000 + i), 101.0, turnover=(1.0 if i < 2 else 1000.0),
+             market_cap=(None if i < 2 else 1010.0))
+        for i in range(7)
+    ]
+    prev = [
+        _bar(str(1000 + i), 100.0, turnover=(1.0 if i < 2 else 1000.0),
+             market_cap=(None if i < 2 else 1000.0))
+        for i in range(7)
+    ]
+
+    features = _only(compute_sector_features("2026-08-28", today, prev, master))
+
+    assert features.ret_cap_weighted == pytest.approx(1.0)
+
+
+def _two_member_case():
+    """独立レビュー7の再現: A（時価総額90・−5%）と B（10・＋10%）。正常なら −3.5%。"""
+    master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
+    today = {
+        "1000": _bar("1000", 95.0, turnover=90.0, market_cap=85.5),
+        "2000": _bar("2000", 110.0, turnover=10.0, market_cap=11.0),
+    }
+    prev = {
+        "1000": _bar("1000", 100.0, market_cap=90.0),
+        "2000": _bar("2000", 100.0, market_cap=10.0),
+    }
+    return master, today, prev
+
+
+def _cap_ret(master, today, prev):
+    features = compute_sector_features("2026-08-28", list(today.values()), list(prev.values()), master)
+    return _only(features).ret_cap_weighted
+
+
+def test_欠けの無い2銘柄は大型株の重みで計算する():
+    assert _cap_ret(*_two_member_case()) == pytest.approx(-3.5)
+
+
+def test_大型株の当日の足が丸ごと欠けたら時価総額加重の騰落率を出さない():
+    master, today, prev = _two_member_case()
+    del today["1000"]
+    assert _cap_ret(master, today, prev) is None
+
+
+def test_大型株の前日の足が丸ごと欠けたら時価総額加重の騰落率を出さない():
+    master, today, prev = _two_member_case()
+    del prev["1000"]
+    assert _cap_ret(master, today, prev) is None
+
+
+def test_大型株の時価総額と調整後終値が欠けたら時価総額加重の騰落率を出さない():
+    master, today, prev = _two_member_case()
+    prev["1000"]["MktCap"] = None
+    today["1000"]["MktCap"] = None
+    today["1000"]["AdjC"] = None
+    assert _cap_ret(master, today, prev) is None
+
+
+def test_時価総額も売買代金も無く大きさが分からなければ出さない():
+    master, today, prev = _two_member_case()
+    prev["1000"]["MktCap"] = None
+    today["1000"]["MktCap"] = None
+    for bars in (today, prev):
+        for bar in bars.values():
+            bar["Va"] = None
+    assert _cap_ret(master, today, prev) is None
+
+
+def test_売買が成立したのに時価総額も売買代金も無い大型株があれば出さない():
+    """出来高・終値があるのに代金0扱いにすると、符号が逆のまま自己点検を通る（独立レビュー8）。"""
+    master, today, prev = _two_member_case()
+    for bars in (today, prev):
+        bars["1000"]["MktCap"] = None
+        bars["1000"]["Va"] = None
+    assert _cap_ret(master, today, prev) is None
+
+
+def test_時価総額の無い銘柄の売買代金は日ごとに割合を見る():
+    """当日は1%台でも前日に20%を占めていれば、大きさが分からないので出さない（独立レビュー8）。"""
+    master, today, prev = _two_member_case()
+    for bars in (today, prev):
+        bars["1000"]["MktCap"] = None
+    today["1000"]["Va"] = 1.2
+    today["2000"]["Va"] = 100.0
+    prev["1000"]["Va"] = 20.0
+    prev["2000"]["Va"] = 80.0
+    assert _cap_ret(master, today, prev) is None
+
+
+def test_両日とも売買の無い時価総額不明の銘柄は代表性の判定から外す():
+    """時価総額も出来高も終値も無い足（売買不成立）が毎日数銘柄ある（2026-12-18 実測）。"""
+    master, today, prev = _two_member_case()
+    master.append({"Code": "3000", "S33": "3650", "Mkt": "0111"})
+    today["3000"] = {"Code": "3000", "C": None, "Vo": None, "Va": None, "AdjC": None, "MktCap": None}
+    prev["3000"] = {"Code": "3000", "C": None, "Vo": None, "Va": None, "AdjC": None, "MktCap": None}
+    assert _cap_ret(master, today, prev) == pytest.approx(-3.5)
+
+
+def test_時価総額がそろっていれば売買代金が無くても計算する():
+    master, today, prev = _two_member_case()
+    for bars in (today, prev):
+        for bar in bars.values():
+            bar["Va"] = None
+    assert _cap_ret(master, today, prev) == pytest.approx(-3.5)
+
+
 def test_前日の足が無い銘柄は騰落の分母から外す():
     master = _master(("1000", "3650", "0111"), ("2000", "3650", "0111"))
     today = [_bar("1000", 110), _bar("2000", 110)]

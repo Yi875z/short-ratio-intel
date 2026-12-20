@@ -7,6 +7,7 @@
 （従来の表記は先頭にそのまま残すことをテストで固定する）。
 """
 import pandas as pd
+import pytest
 
 from src.analyzer.sector_insight import (
     HIGH_ZONE_MIN_RATIO,
@@ -145,7 +146,7 @@ def test_prompt_line_keeps_the_previous_format_as_prefix():
 
     previous = (
         "電気機器" + " " * 16
-        + ": 総空売り 48.0% (+2.5pt) / 株価-1.20% / "
+        + ": 総空売り 48.0% (+2.50pt) / 株価-1.20% / "
         + "規制あり30.0% / 規制なし20.0% (規制なし構成比40.0%) / 🟠 警戒ゾーン（47〜50%）"
         + " / 比率上昇×株価下落=方向性売り優勢の可能性"
     )
@@ -180,3 +181,23 @@ def test_prompt_line_without_price_or_dod():
     assert "(N/A)" in line
     assert "株価N/A" in line
     assert "🟠 警戒ゾーン（47〜50%） / 自己比Z N/A" in line
+
+
+@pytest.mark.parametrize("dod", [0.04, -0.04])
+def test_prompt_line_shows_small_ratio_change_with_two_decimals(dod):
+    """+0.04pt を「+0.0pt」と丸めると、AI には前日比0と4象限ラベルが同時に渡る（独立レビュー4）。"""
+    from src.macro_context.sector_price import format_quadrant
+
+    row = {
+        "sector_name": "電気機器",
+        "short_ratio_pct": 40.0,
+        "dod_change": dod,
+        "change_pct": 1.0,
+        "quadrant": format_quadrant(dod, 1.0),
+        "zone_label": "🟢 平常",
+        "has_breakdown": False,
+    }
+    line = format_sector_prompt_line(row)
+    assert f"({dod:+.2f}pt)" in line
+    assert "+0.0pt" not in line and "-0.0pt" not in line
+    assert row["quadrant"] and row["quadrant"] in line

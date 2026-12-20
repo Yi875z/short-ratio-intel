@@ -311,6 +311,38 @@ def check_institutional_flow_freshness(
     )]
 
 
+def check_sector_returns(
+    latest_date: Optional[str],
+    sectors_with_return: int,
+    expected: int = 33,
+) -> list[HealthIssue]:
+    """最新の空売り比率の日に、4象限判定の材料（業種騰落率）がそろっているかを見る。
+
+    騰落率が欠けても画面とAIレポートは比率だけで黙って作られる。2026-12-18 に、
+    取得元の nikkei225jp.com が 2026-10-09 以前から404のまま、自己点検に出ずに
+    4象限判定が抜け続けていたことが分かった。以後は DB の業種別フロー特徴量
+    （J-Quants から自前計算）を使い、その日の分がそろっているかをここで見る。
+    """
+    if not latest_date:
+        return []
+    action = "J-Quants の取得（騰落銘柄数・業種別フロー特徴量の保存）のログを確認"
+    if sectors_with_return <= 0:
+        return [HealthIssue(
+            severity="high",
+            area="業種騰落率",
+            message=f"{latest_date} の業種騰落率がありません。4象限判定が抜けている可能性があります",
+            action=action,
+        )]
+    if sectors_with_return < expected:
+        return [HealthIssue(
+            severity="medium",
+            area="業種騰落率",
+            message=f"{latest_date} の業種騰落率が {sectors_with_return}/{expected}業種しかありません",
+            action=action,
+        )]
+    return []
+
+
 def check_knowledge_sections(missing: dict[str, list[str]]) -> list[HealthIssue]:
     """AIに渡すナレッジの章が、Vault 側の見出し変更で抜けていないか。
 
@@ -421,6 +453,15 @@ def collect_health_issues(today: Optional[date] = None) -> list[HealthIssue]:
         ))
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"投資主体別の鮮度点検に失敗（処理は継続）: {exc}")
+
+    try:
+        from src.macro_context.sector_price import returns_by_sector_code
+        from src.storage.db import get_latest_date
+
+        latest = get_latest_date()
+        issues.extend(check_sector_returns(latest, len(returns_by_sector_code(latest))))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"業種騰落率の点検に失敗（処理は継続）: {exc}")
 
     try:
         from src.ai_engine.prompt_builder import missing_knowledge_sections

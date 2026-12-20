@@ -50,6 +50,7 @@ from src.analyzer.anomaly_detector import AnomalyDetector
 from src.analyzer.sector_insight import SECTOR_HISTORY_DAYS
 from src.analyzer.market_breadth import (
     compute_all_breadth,
+    calendar_covers,
     compute_topix_change,
     previous_business_day,
 )
@@ -157,6 +158,10 @@ def _step_breadth(report_date: str) -> dict:
         calendar_rows = client.get_trading_calendar(
             start.strftime("%Y-%m-%d"), report_date
         )
+        # カレンダーに欠けがあると前営業日を飛ばし、2営業日前との差を前日比にしてしまう
+        if not calendar_covers(calendar_rows, start.strftime("%Y-%m-%d"), report_date):
+            logger.warning("取引カレンダーに欠けがあるため騰落銘柄数・業種騰落率を計算しません")
+            return {"saved": 0, "error": "取引カレンダーに欠けがあり前営業日を保証できません"}
         prev_date = previous_business_day(calendar_rows, report_date)
         if not prev_date:
             return {"saved": 0, "error": "前営業日を特定できません"}

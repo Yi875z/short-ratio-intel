@@ -111,13 +111,28 @@ def test_分割で値上がりしている銘柄を値下がりと誤判定し�
     assert counts.declining == 0
 
 
-def test_調整後終値が無ければ生の終値で比較する():
+def test_調整後終値が無ければ生の終値で比較しない():
+    """2026-12-18 独立レビュー5: 生値へのフォールバックは分割日に騰落を取り違えるのでやめた。"""
     master = _master(("1000", MARKET_CODE_PRIME))
     today = [{"Code": "1000", "C": 110}]
     prev = [{"Code": "1000", "C": 100}]
 
     counts = compute_breadth("2026-08-28", today, prev, master, MARKET_CODE_PRIME)
-    assert counts.advancing == 1
+    assert counts.advancing == 0
+    assert counts.not_compared == 1
+
+
+@pytest.mark.parametrize("missing", ["prev", "today"])
+def test_調整後終値が片側だけ欠けた銘柄は判定不能にする(missing):
+    """1→2分割で生値 100→51・調整後 50→51 の銘柄を、片側の生値で値下がりと数えない。"""
+    master = _master(("1000", MARKET_CODE_PRIME))
+    prev_bar = _bar("1000", 100.0, adj_close=50.0)
+    today_bar = _bar("1000", 51.0, adj_close=51.0)
+    (prev_bar if missing == "prev" else today_bar)["AdjC"] = None
+
+    counts = compute_breadth("2026-08-28", [today_bar], [prev_bar], master, MARKET_CODE_PRIME)
+    assert (counts.advancing, counts.declining, counts.unchanged) == (0, 0, 0)
+    assert counts.not_compared == 1
 
 
 # ----------------------------------------------------------------------
@@ -241,3 +256,88 @@ def test_前営業日は公式カレンダーで決める():
 
 def test_前営業日が範囲内に無ければNone():
     assert previous_business_day(CALENDAR, "2026-08-27") is None
+
+
+# ------------------------------------------------------------------
+# 取引カレンダーの連続性（2026-12-18）
+# ------------------------------------------------------------------
+def test_calendar_covers_requires_every_day():
+    from src.analyzer.market_breadth import calendar_covers
+
+    rows = [{"Date": d, "HolDiv": "1"} for d in ("2026-12-16", "2026-12-17", "2026-12-18")]
+    assert calendar_covers(rows, "2026-12-16", "2026-12-18")
+    assert not calendar_covers([rows[0], rows[2]], "2026-12-16", "2026-12-18")
+    assert not calendar_covers(rows, "2026-12-15", "2026-12-18")
+
+
+def test_calendar_covers_counts_holidays_as_present():
+    """休場日も行として返る。HolDiv が 0 でも欠けではない。"""
+    from src.analyzer.market_breadth import calendar_covers
+
+    rows = [
+        {"Date": "2026-12-19", "HolDiv": "0"},
+        {"Date": "2026-12-20", "HolDiv": "0"},
+        {"Date": "2026-12-21", "HolDiv": "1"},
+    ]
+    assert calendar_covers(rows, "2026-12-19", "2026-12-21")
+
+
+def test_calendar_covers_rejects_bad_ranges():
+    from src.analyzer.market_breadth import calendar_covers
+
+    assert not calendar_covers([], "2026-12-18", "2026-12-17")
+    assert not calendar_covers([], "bad", "2026-12-18")
+
+
+def test_calendar_covers_rejects_missing_or_unknown_holdiv():
+    """区分が欠けた日を休場扱いにして前営業日を飛ばさない（独立レビュー3）。"""
+    from src.analyzer.market_breadth import calendar_covers
+
+    base = [{"Date": d, "HolDiv": "1"} for d in ("2026-12-16", "2026-12-17", "2026-12-18")]
+    no_div = [base[0], {"Date": "2026-12-17"}, base[2]]
+    bad_div = [base[0], {"Date": "2026-12-17", "HolDiv": "9"}, base[2]]
+
+    assert not calendar_covers(no_div, "2026-12-16", "2026-12-18")
+    assert not calendar_covers(bad_div, "2026-12-16", "2026-12-18")
+
+
+def test_calendar_covers_rejects_duplicate_dates():
+    """同じ日の重複で同日同士を比べない（独立レビュー3）。"""
+    from src.analyzer.market_breadth import calendar_covers
+
+    rows = [{"Date": d, "HolDiv": "1"} for d in ("2026-12-16", "2026-12-17", "2026-12-17", "2026-12-18")]
+    assert not calendar_covers(rows, "2026-12-16", "2026-12-18")
+
+
+def test_半日立会日も営業日に数える():
+    """HolDiv=2（東証半日立会日）を飛ばすと、翌日に2営業日前と比べてしまう（独立レビュー4）。"""
+    from src.analyzer.market_breadth import calendar_covers
+
+    calendar = [
+        {"Date": "2026-12-16", "HolDiv": "1"},
+        {"Date": "2026-12-17", "HolDiv": "2"},
+        {"Date": "2026-12-18", "HolDiv": "1"},
+    ]
+    assert calendar_covers(calendar, "2026-12-16", "2026-12-18")
+    assert previous_business_day(calendar, "2026-12-18") == "2026-12-17"
+
+
+def test_祝日取引だけの日は営業日に数えない():
+    """HolDiv=3 はデリバティブの祝日取引だけで、現物の終値は付かない。"""
+    calendar = [
+        {"Date": "2026-12-16", "HolDiv": "1"},
+        {"Date": "2026-12-17", "HolDiv": "3"},
+        {"Date": "2026-12-18", "HolDiv": "1"},
+    ]
+    assert previous_business_day(calendar, "2026-12-18") == "2026-12-16"
+
+
+def test_調整後終値がNaNの銘柄は判定不能にする():
+    """NaN 同士・NaN との比較は横ばいに数えられてしまう（独立レビュー6）。"""
+    master = _master(("1000", MARKET_CODE_PRIME))
+    prev_bar = _bar("1000", 100.0, adj_close=float("nan"))
+    today_bar = _bar("1000", 51.0, adj_close=51.0)
+
+    counts = compute_breadth("2026-08-28", [today_bar], [prev_bar], master, MARKET_CODE_PRIME)
+    assert counts.unchanged == 0
+    assert counts.not_compared == 1

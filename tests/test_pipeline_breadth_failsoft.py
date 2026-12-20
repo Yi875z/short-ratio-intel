@@ -17,17 +17,25 @@ from src.data_fetcher.jquants_api_client import (
 class _FakeClient:
     """J-Quants クライアントの代役。"""
 
-    def __init__(self, *, configured=True, raises=None):
+    def __init__(self, *, configured=True, raises=None, drop_dates=()):
         self.is_configured = configured
         self._raises = raises
+        self._drop = set(drop_dates)
 
     def get_trading_calendar(self, from_date, to_date):
+        """実物と同じく休場日も含めて毎日1行を返す（2026-12-18 実測）。"""
+        from datetime import date, timedelta
+
         if self._raises:
             raise self._raises
-        return [
-            {"Date": "2026-08-27", "HolDiv": "1"},
-            {"Date": "2026-08-28", "HolDiv": "1"},
-        ]
+        rows = []
+        day, end = date.fromisoformat(from_date), date.fromisoformat(to_date)
+        while day <= end:
+            iso = day.isoformat()
+            if iso not in self._drop:
+                rows.append({"Date": iso, "HolDiv": "1" if iso in ("2026-08-27", "2026-08-28") else "0"})
+            day += timedelta(days=1)
+        return rows
 
     def get_daily_bars(self, target_date):
         return [
@@ -156,7 +164,9 @@ def test_想定外の例外でも本処理を止めない(monkeypatch, saved_rec
 def test_前営業日が特定できなくても例外を投げない(monkeypatch, saved_records):
     class _NoBusinessDayClient(_FakeClient):
         def get_trading_calendar(self, from_date, to_date):
-            return [{"Date": "2026-08-28", "HolDiv": "1"}]  # 前営業日が無い
+            # 日付はそろっているが、対象日より前に営業日が無い
+            rows = super().get_trading_calendar(from_date, to_date)
+            return [{**r, "HolDiv": "1" if r["Date"] == "2026-08-28" else "0"} for r in rows]
 
     _use_client(monkeypatch, _NoBusinessDayClient())
 
@@ -165,6 +175,25 @@ def test_前営業日が特定できなくても例外を投げない(monkeypatc
     assert result["saved"] == 0
     assert "前営業日" in result["error"]
     assert not saved_records
+
+
+def test_取引カレンダーに欠けがあれば計算しない(monkeypatch, saved_records):
+    """前営業日(8/27)の行が欠けると8/26と比べてしまい、騰落の符号が逆になりうる（2026-12-18 独立レビュー）。"""
+    requested = []
+
+    class _RecordingClient(_FakeClient):
+        def get_daily_bars(self, target_date):
+            requested.append(target_date)
+            return super().get_daily_bars(target_date)
+
+    _use_client(monkeypatch, _RecordingClient(drop_dates=("2026-08-27",)))
+
+    result = fetch_short_ratio._step_breadth("2026-08-28")
+
+    assert result["saved"] == 0
+    assert "欠け" in result["error"]
+    assert requested == []          # 日足を取りに行かない
+    assert not saved_records        # 騰落銘柄数も業種特徴量も保存しない
 
 
 # ------------------------------------------------------------------
